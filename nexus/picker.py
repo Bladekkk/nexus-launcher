@@ -33,14 +33,14 @@ class VersionPicker(ctk.CTkFrame):
 
     def open(self) -> None:
         if self.popup is not None and self.popup.winfo_exists():
-            self.popup.destroy()
-            self.popup = None
+            self._close()
             return
         p = self.p
         win = ctk.CTkToplevel(self)
         self.popup = win
         win.overrideredirect(True)
         win.configure(fg_color=p["border"])
+        win.attributes("-topmost", True)
 
         inner = ctk.CTkFrame(win, fg_color=p["panel"], corner_radius=10)
         inner.pack(fill="both", expand=True, padx=1, pady=1)
@@ -96,20 +96,36 @@ class VersionPicker(ctk.CTkFrame):
         if by + h > win.winfo_screenheight():
             by = max(0, self.btn.winfo_rooty() - h - 2)
         win.geometry(f"{width}x{h}+{bx}+{by}")
+        win.update_idletasks()
+
+        # Клик мимо панели закрывает её. <FocusOut> не годится: окно без рамки
+        # не держит фокус, и любой клик внутри убивал панель до выбора.
+        def on_click(event) -> None:
+            x0, y0 = win.winfo_rootx(), win.winfo_rooty()
+            if not (x0 <= event.x_root <= x0 + win.winfo_width()
+                    and y0 <= event.y_root <= y0 + win.winfo_height()):
+                self._close()
+
+        win.bind("<Button-1>", on_click, add="+")
+        win.bind("<Escape>", lambda _e: self._close())
         search.focus_set()
+        try:
+            win.grab_set()
+        except Exception:
+            pass
 
-        def close(_e=None) -> None:
-            if win.winfo_exists():
-                win.destroy()
-            self.popup = None
-
-        win.bind("<Escape>", close)
-        win.bind("<FocusOut>", close)
+    def _close(self) -> None:
+        win = self.popup
+        self.popup = None
+        if win is not None and win.winfo_exists():
+            try:
+                win.grab_release()
+            except Exception:
+                pass
+            win.destroy()
 
     def _pick(self, value: str) -> None:
-        if self.popup is not None and self.popup.winfo_exists():
-            self.popup.destroy()
-        self.popup = None
         self.set(value)
         if self.on_change is not None:
             self.on_change(value)
+        self._close()
