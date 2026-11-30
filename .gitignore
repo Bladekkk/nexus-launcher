@@ -5,3 +5,5 @@ __pycache__/
 *.spec
 _patch*.py
 _probe.py
+shot.py
+make_icon.py

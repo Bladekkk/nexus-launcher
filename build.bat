@@ -6,7 +6,6 @@ if not exist .venv\Scripts\python.exe (
     .venv\Scripts\python.exe -m pip install -q -r requirements.txt
 )
 
-.venv\Scripts\python.exe make_icon.py
 .venv\Scripts\python.exe -m PyInstaller --noconfirm --clean --onefile --windowed ^
     --name NexusLauncher ^
     --icon nexus.ico ^
