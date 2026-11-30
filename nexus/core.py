@@ -193,6 +193,34 @@ def _neoforge_version(mc_version: str) -> str | None:
     return (stable or versions)[-1] if versions else None
 
 
+_support_cache: dict[tuple[str, str], bool] = {}
+
+
+def core_supports(core: str, mc_version: str) -> bool:
+    """Есть ли у ядра сборка под эту версию игры (проверка до установки)."""
+    if core == "vanilla":
+        return True
+    key = (core, mc_version)
+    if key in _support_cache:
+        return _support_cache[key]
+    try:
+        if core == "neoforge":
+            ok = bool(_neoforge_version(mc_version))
+        elif core == "fabric":
+            ok = mll.fabric.is_minecraft_version_supported(mc_version)
+        elif core == "quilt":
+            ok = mll.quilt.is_minecraft_version_supported(mc_version)
+        elif core == "forge":
+            ok = bool(mll.forge.find_forge_version(mc_version))
+        else:
+            ok = False
+    except Exception:
+        # ponytail: сеть отвалилась — не блокируем создание, установка покажет
+        return True
+    _support_cache[key] = ok
+    return ok
+
+
 def _install_neoforge(mc_version: str, java: str) -> str:
     ver = _neoforge_version(mc_version)
     if not ver:

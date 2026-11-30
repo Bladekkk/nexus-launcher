@@ -10,6 +10,7 @@ from uuid import uuid4
 import customtkinter as ctk
 
 from . import core, monitor, paths, servers, theme
+from .picker import VersionPicker
 
 FALLBACK_VERSIONS = ["26.3", "1.21.4", "1.21.1", "1.20.6", "1.20.1", "1.19.4", "1.18.2", "1.16.5", "1.12.2", "1.8.9"]
 CORE_LABELS = {"vanilla": "Vanilla", "forge": "Forge", "neoforge": "NeoForge",
@@ -193,8 +194,7 @@ class App(ctk.CTk):
             for name in ('prof_ver', 'srv_ver'):
                 widget = getattr(self, name, None)
                 if widget is not None and widget.winfo_exists():
-                    widget.configure(values=self.versions[:200])
-                    widget.set(self.versions[0])
+                    widget.configure_values(self.versions)
 
         self.after(0, apply)
 
@@ -404,6 +404,20 @@ class App(ctk.CTk):
             self.save()
             self.destroy()
 
+    # --- проверка «ядро × версия» -----------------------------------------
+
+    @staticmethod
+    def _core_ok(core_key: str, ver: str) -> bool:
+        if core_key == "paper":
+            return servers.paper_supports(ver)
+        return core.core_supports(core_key, ver)
+
+    def _warn_unsupported(self, core_key: str, ver: str) -> None:
+        messagebox.showwarning(
+            "Ядро не поддерживается",
+            f"Для Minecraft {ver} нет сборки {CORE_LABELS[core_key]}."
+            "\nВыберите другую версию или ядро Vanilla.")
+
     # --- profiles ----------------------------------------------------------
 
     def _page_profiles(self) -> None:
@@ -431,9 +445,7 @@ class App(ctk.CTk):
                                            fg_color=p["panel"], button_color=p["border"],
                                            dropdown_fg_color=p["panel"], dynamic_resizing=False)
         self.prof_core.grid(row=1, column=1, sticky="ew", padx=8, pady=(2, 0))
-        self.prof_ver = ctk.CTkComboBox(grid, height=38, values=self.versions[:200],
-                                        fg_color=p["panel"], border_color=p["border"],
-                                        button_color=p["border"], dropdown_fg_color=p["panel"])
+        self.prof_ver = VersionPicker(grid, p, self.versions)
         self.prof_ver.set(self.versions[0] if self.versions else "")
         self.prof_ver.grid(row=1, column=2, sticky="ew", padx=(8, 0), pady=(2, 0))
 
@@ -476,6 +488,9 @@ class App(ctk.CTk):
             return
         if any(pr["name"].lower() == name.lower() for pr in self.cfg["profiles"]):
             messagebox.showwarning("Сборка", "Сборка с таким названием уже существует.")
+            return
+        if not self._core_ok(core_key, ver):
+            self._warn_unsupported(core_key, ver)
             return
         prof = {"id": uuid4().hex[:8], "name": name, "core": core_key, "version": ver}
         self.cfg["profiles"].append(prof)
@@ -555,9 +570,7 @@ class App(ctk.CTk):
                                           fg_color=p["panel"], button_color=p["border"],
                                           dropdown_fg_color=p["panel"], dynamic_resizing=False)
         self.srv_core.grid(row=1, column=1, sticky="ew", padx=8, pady=(2, 0))
-        self.srv_ver = ctk.CTkComboBox(grid, height=38, values=self.versions[:200],
-                                       fg_color=p["panel"], border_color=p["border"],
-                                       button_color=p["border"], dropdown_fg_color=p["panel"])
+        self.srv_ver = VersionPicker(grid, p, self.versions)
         self.srv_ver.set(self.versions[0] if self.versions else "")
         self.srv_ver.grid(row=1, column=2, sticky="ew", padx=(8, 0), pady=(2, 0))
 
@@ -613,6 +626,9 @@ class App(ctk.CTk):
         core_key = {v: k for k, v in CORE_LABELS.items()}[self.srv_core.get()]
         if not name or not ver:
             messagebox.showwarning("Сервер", "Заполните название и версию.")
+            return
+        if not self._core_ok(core_key, ver):
+            self._warn_unsupported(core_key, ver)
             return
         mn = int(round(self.srv_min.get() / 512) * 512)  # type: ignore[attr-defined]
         mx = int(round(self.srv_max.get() / 512) * 512)  # type: ignore[attr-defined]

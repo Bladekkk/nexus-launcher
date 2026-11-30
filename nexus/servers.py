@@ -38,6 +38,15 @@ def _download(url: str, dest: Path) -> None:
         raise RuntimeError(f"не удалось скачать {dest.name}: {exc}") from exc
 
 
+def paper_supports(version: str) -> bool:
+    try:
+        url = ("https://fill.papermc.io/v3/projects/paper/versions/"
+               f"{version}/builds")
+        return bool(_get_json(url))
+    except Exception:
+        return True
+
+
 def prepare(server: dict) -> None:
     """Скачать/установить сервер и принять eula. launch-аргументы кешируются в server['launch']."""
     d = server_dir(server)

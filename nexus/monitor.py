@@ -10,8 +10,11 @@ _cache: dict[int, psutil.Process] = {}
 # первый замер дал бы мусор (сотни процентов на пустом окне).
 _fresh: set[int] = set()
 # «Типичный» процент: psutil отдаёт сумму по потокам, а мониторы показывают
-# долю от всей машины. Один замер на импорт — CPU-набор за сессию не меняется.
-SYSTEM_CORES = psutil.cpu_count() or 1
+# долю от всей машины. База — физические ядра: mc ставит потоков по числу
+# физических ядер, и на логических доля выглядела заниженной вдвое.
+# ponytail: физические ядра — статичное допущение (SMT всегда включён у типовых ПК);
+# если понадобится честный SMT — считать базу как cpu_count().
+SYSTEM_CORES = psutil.cpu_count(logical=False) or psutil.cpu_count() or 1
 
 
 def _track(pid: int) -> psutil.Process | None:
@@ -58,7 +61,7 @@ def stats(pids) -> dict:
             cpu_cores += pr.cpu_percent(None) / 100.0
         except psutil.Error:
             _cache.pop(pid, None)
-    return {"cpu": cpu_cores, "pct": cpu_cores / SYSTEM_CORES * 100.0,
+    return {"cpu": cpu_cores, "pct": min(100.0, cpu_cores / SYSTEM_CORES * 100.0),
             "mb": mem_mb, "procs": alive}
 
 
