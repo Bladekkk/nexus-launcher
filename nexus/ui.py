@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from collections import deque
@@ -132,7 +133,8 @@ class App(ctk.CTk):
         self.page = "home"
 
         self.title("Nexus Launcher")
-        icon = Path(__file__).resolve().parent.parent / "nexus.ico"
+        base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+        icon = base / "nexus.ico"
         if icon.exists():
             try:
                 self.iconbitmap(str(icon))
@@ -141,6 +143,7 @@ class App(ctk.CTk):
         self.geometry("1000x660")
         self.minsize(880, 560)
         self.configure(fg_color=self.p["bg"])
+        self._apply_alpha()
         self._center()
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self._build()
@@ -889,6 +892,14 @@ class App(ctk.CTk):
         self.save()
         self.p = theme.palette(name)
         self._rebuild()
+        self._apply_alpha()
+
+    def _apply_alpha(self) -> None:
+        # ponytail: real blur needs win32 acrylic compositing; alpha is the cheap approximation
+        try:
+            self.attributes("-alpha", 0.95 if self.cfg["theme"] == "Night Sky" else 1.0)
+        except Exception:
+            pass
 
     def _set_behaviour(self, label: str) -> None:
         self.cfg["on_launch"] = BEHAVIOURS[label]

@@ -25,6 +25,12 @@ SCHEMES = {
         "text": "#f2f2f2", "muted": "#9c9c9c", "border": "#333333",
         "ok": "#86efac", "danger": "#fca5a5",
     },
+    "Night Sky": {
+        "bg": "#070b18", "panel": "#0e1326", "card": "#171d36",
+        "accent": "#8ab4ff", "accent_hover": "#b8d2ff",
+        "text": "#e9edff", "muted": "#8b93bd", "border": "#28304f",
+        "ok": "#6ee7a8", "danger": "#ff8898",
+    },
 }
 SCHEME_NAMES = list(SCHEMES)
 
