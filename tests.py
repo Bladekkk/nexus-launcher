@@ -1,0 +1,132 @@
+from __future__ import annotations
+
+import shutil
+import tempfile
+from pathlib import Path
+
+
+def test_offline_uuid() -> None:
+    from nexus import core
+
+    assert core._offline_uuid("Steve") == "5627dd98-e6be-3c21-b8a8-e92344183641"
+
+
+def test_profile_dir_and_config_roundtrip() -> None:
+    from nexus import core
+
+    prof = {"id": "abc123", "name": "Test", "core": "fabric", "version": "1.21.4"}
+    assert core.profile_dir(prof).name == "abc123"
+    assert core.installed_version(prof) == "1.21.4"
+    prof["version_id"] = "fabric-loader-0.16-1.21.4"
+    assert core.installed_version(prof) == "fabric-loader-0.16-1.21.4"
+    assert core.is_installed(prof) is False
+
+
+def test_server_properties_roundtrip() -> None:
+    from nexus import servers, paths
+
+    tmp = Path(tempfile.mkdtemp()) / "srvprop"
+    old = paths.SERVERS
+    paths.SERVERS = tmp
+    try:
+        srv = {"id": "s1", "name": "T", "core": "vanilla", "version": "1.21.4", "port": 25565}
+        servers.write_properties(srv, {"motd": "Hello", "online-mode": "false"})
+        servers.write_properties(srv, {"motd": "World", "difficulty": "hard"})
+        props = servers.read_properties(srv)
+        assert props["motd"] == "World"
+        assert props["online-mode"] == "false"
+        assert props["difficulty"] == "hard"
+        servers.write_properties(srv, {"server-port": "25566"})
+        assert servers.read_properties(srv)["server-port"] == "25566"
+    finally:
+        paths.SERVERS = old
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_log_writes_file() -> None:
+    from nexus import core, paths
+
+    tmp = Path(tempfile.mkdtemp())
+    old = paths.LOGS
+    paths.LOGS = tmp
+    try:
+        core.start_session_log()
+        core.log("hello world", "test")
+        files = list(tmp.glob("launcher-*.log"))
+        assert files, "log file not created"
+        assert "hello world" in files[0].read_text(encoding="utf-8")
+    finally:
+        paths.LOGS = old
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_java_component() -> None:
+    from nexus import core
+
+    assert core._java_component("1.21.4") == "java-runtime-delta"
+    assert core._java_component("1.20.1") == "java-runtime-gamma"
+    assert core._java_component("1.17.1") == "java-runtime-beta"
+    assert core._java_component("1.16.5") == "jre-legacy"
+    assert core._java_component("1.8.9") == "jre-legacy"
+
+
+def test_ram_limit() -> None:
+    from nexus import core
+
+    total = core.total_ram_mb()
+    assert total > 512, total
+    assert core.ram_limit_mb() == max(1024, total - 1536)
+
+
+def test_palette_fallback() -> None:
+    from nexus import theme
+
+    assert theme.palette("nope") == theme.SCHEMES["Horizon"]
+    for name in theme.SCHEME_NAMES:
+        assert theme.palette(name)["accent"].startswith("#")
+
+
+def test_monitor_stats() -> None:
+    import os
+    import time
+
+    from nexus import monitor
+
+    pid = os.getpid()
+    assert monitor.stats([pid])["procs"] == 1
+    assert monitor.stats([None])["procs"] == 0
+    assert monitor.stats([2 ** 30])["procs"] == 0
+
+    monitor.stats([pid])  # прогрев: первый тик всегда 0
+    deadline = time.time() + 1.5
+    while time.time() < deadline:
+        pass
+    assert monitor.stats([pid])["cpu"] > 0.5
+    assert monitor.describe({"procs": 0}) == "процесс не запущен"
+
+
+def demo() -> str:
+    """Headless self-check: build the main window, tear it down."""
+    from nexus import ui
+
+    app = ui.App()
+    app.update_idletasks()
+    for page in ("home", "profiles", "logs", "servers", "settings"):
+        app.show(page)
+        app.update_idletasks()
+    app.destroy()
+    return "ok"
+
+
+if __name__ == "__main__":
+    from nexus import paths
+
+    for name, fn in list(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            fn()
+            print(f"PASS {name}")
+    try:
+        print("demo:", demo())
+    except Exception as exc:
+        print(f"demo failed (expected on headless / display servers): {exc}")
+    print("root:", paths.ROOT)

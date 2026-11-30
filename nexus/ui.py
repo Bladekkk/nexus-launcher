@@ -1,0 +1,812 @@
+from __future__ import annotations
+
+import threading
+import time
+from collections import deque
+from pathlib import Path
+from tkinter import filedialog, messagebox
+from uuid import uuid4
+
+import customtkinter as ctk
+
+from . import core, monitor, paths, servers, theme
+
+FALLBACK_VERSIONS = ["1.21.4", "1.21.1", "1.20.6", "1.20.1", "1.19.4", "1.18.2", "1.16.5", "1.12.2", "1.8.9"]
+CORE_LABELS = {"vanilla": "Vanilla", "forge": "Forge", "neoforge": "NeoForge",
+               "fabric": "Fabric", "quilt": "Quilt", "paper": "Paper"}
+BEHAVIOURS = {"Ничего не делать": "none", "Скрыть окно": "hide", "Закрыть лаунчер": "close"}
+BEHAVIOURS_REV = {v: k for k, v in BEHAVIOURS.items()}
+DIFFICULTIES = ["peaceful", "easy", "normal", "hard"]
+
+
+class App(ctk.CTk):
+    def __init__(self) -> None:
+        super().__init__()
+        ctk.set_appearance_mode("dark")
+        self.cfg = paths.load_config()
+        lim = core.ram_limit_mb()
+        if self.cfg["max_ram_mb"] > lim:
+            self.cfg["max_ram_mb"] = lim
+        if self.cfg["min_ram_mb"] > self.cfg["max_ram_mb"]:
+            self.cfg["min_ram_mb"] = self.cfg["max_ram_mb"]
+        self.p = theme.palette(self.cfg["theme"])
+        core.start_session_log()
+        core.subscribe(self._on_log)
+
+        self.log_buffer: deque[str] = deque(maxlen=5000)
+        self.console_buffers: dict[str, deque[str]] = {}
+        self.versions = FALLBACK_VERSIONS
+        self.page = "home"
+
+        self.title("Nexus Launcher")
+        icon = Path(__file__).resolve().parent.parent / "nexus.ico"
+        if icon.exists():
+            try:
+                self.iconbitmap(str(icon))
+            except OSError:
+                pass
+        self.geometry("1000x660")
+        self.minsize(880, 560)
+        self.configure(fg_color=self.p["bg"])
+        self._center()
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self._build()
+        self._flush_logs()
+        threading.Thread(target=self._load_versions, daemon=True).start()
+
+    # --- infra -------------------------------------------------------------
+
+    def _center(self) -> None:
+        self.update_idletasks()
+        w, h = 1000, 660
+        x = (self.winfo_screenwidth() - w) // 2
+        y = (self.winfo_screenheight() - h) // 2
+        self.geometry(f"{w}x{h}+{x}+{y}")
+
+    def _on_log(self, line: str) -> None:
+        self.log_buffer.append(line)
+
+    def _flush_logs(self) -> None:
+        if self.log_buffer and getattr(self, "log_box", None) and self.log_box.winfo_exists():
+            chunk = "\n".join(self.log_buffer)
+            self.log_buffer.clear()
+            self.log_box.configure(state="normal")
+            self.log_box.insert("end", chunk + "\n")
+            if int(self.log_box.index("end-1c").split(".")[0]) > 4000:
+                self.log_box.delete("1.0", "2000.0")
+            self.log_box.see("end")
+            self.log_box.configure(state="disabled")
+        self.after(250, self._flush_logs)
+
+    def _load_versions(self) -> None:
+        import minecraft_launcher_lib as mll
+        cache = paths.ROOT / "versions.json"
+        ids: list[str] = []
+        if cache.exists() and time.time() - cache.stat().st_mtime < 86400:
+            try:
+                import json
+                ids = json.loads(cache.read_text(encoding="utf-8"))
+            except ValueError:
+                ids = []
+        if not ids:
+            try:
+                ids = [v["id"] for v in mll.utils.get_version_list() if v["type"] == "release"]
+                (paths.ROOT / "versions.json").write_text(__import__("json").dumps(ids), encoding="utf-8")
+            except Exception as e:
+                core.log(f"список версий не получен: {e}")
+                return
+        self.versions = ids
+
+        def apply() -> None:
+            for name in ('prof_ver', 'srv_ver'):
+                widget = getattr(self, name, None)
+                if widget is not None and widget.winfo_exists():
+                    widget.configure(values=self.versions[:200])
+                    widget.set(self.versions[0])
+
+        self.after(0, apply)
+
+    def save(self) -> None:
+        paths.save_config(self.cfg)
+
+    def _on_close(self) -> None:
+        self.save()
+        self.destroy()
+
+    def _rebuild(self, page: str | None = None) -> None:
+        self.page = page or self.page
+        for child in self.winfo_children():
+            child.destroy()
+        self._build()
+
+    # --- layout ------------------------------------------------------------
+
+    def _build(self) -> None:
+        p = self.p
+        self.grid_columnconfigure(1, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+
+        side = ctk.CTkFrame(self, width=180, corner_radius=0, fg_color=p["panel"])
+        side.grid(row=0, column=0, sticky="nsw")
+        side.grid_propagate(False)
+        ctk.CTkLabel(side, text="✦ NEXUS", font=ctk.CTkFont(size=20, weight="bold"),
+                     text_color=p["accent"]).pack(pady=(24, 28), padx=20, anchor="w")
+        self.nav_buttons = {}
+        for key, label in (("home", "Главная"), ("profiles", "Сборки"), ("logs", "Логи"),
+                           ("servers", "Серверы"), ("settings", "Настройки")):
+            b = ctk.CTkButton(side, text=label, anchor="w", height=38, corner_radius=8,
+                              fg_color=p["card"] if key == self.page else "transparent",
+                              hover_color=p["card"],
+                              text_color=p["accent"] if key == self.page else p["text"],
+                              font=ctk.CTkFont(size=14),
+                              command=lambda k=key: self.show(k))
+            b.pack(fill="x", padx=12, pady=3)
+            self.nav_buttons[key] = b
+
+        self.content = ctk.CTkFrame(self, corner_radius=0, fg_color=p["bg"])
+        self.content.grid(row=0, column=1, sticky="nsew")
+        builders = {"home": self._page_home, "profiles": self._page_profiles, "logs": self._page_logs,
+                    "servers": self._page_servers, "settings": self._page_settings}
+        builders[self.page]()
+        if self.page == "home":
+            self._refresh_home()
+
+    def show(self, key: str) -> None:
+        if key == self.page and key != "servers":
+            return
+        self._rebuild(key)
+
+    def _card(self, parent, **kw) -> ctk.CTkFrame:
+        p = self.p
+        return ctk.CTkFrame(parent, corner_radius=12, fg_color=p["card"], **kw)
+
+    def _title(self, parent, text: str) -> None:
+        ctk.CTkLabel(parent, text=text, font=ctk.CTkFont(size=22, weight="bold"),
+                     text_color=self.p["text"]).pack(anchor="w", padx=28, pady=(24, 10))
+
+    def _selected_profile(self) -> dict | None:
+        pid = self.cfg.get("selected_profile")
+        return next((pr for pr in self.cfg["profiles"] if pr["id"] == pid), None)
+
+    # --- home --------------------------------------------------------------
+
+    def _page_home(self) -> None:
+        p, c = self.p, self.content
+        self._title(c, "Главная")
+
+        box = ctk.CTkFrame(c, fg_color="transparent")
+        box.pack(fill="both", expand=True, padx=20, pady=6)
+
+        nick_card = self._card(box)
+        nick_card.pack(fill="x", pady=6)
+        ctk.CTkLabel(nick_card, text="Ник", font=ctk.CTkFont(size=13),
+                     text_color=p["muted"]).pack(anchor="w", padx=16, pady=(12, 2))
+        self.nick_entry = ctk.CTkEntry(nick_card, height=38, font=ctk.CTkFont(size=14),
+                                       fg_color=p["panel"], border_color=p["border"])
+        self.nick_entry.insert(0, self.cfg["nickname"])
+        self.nick_entry.pack(fill="x", padx=16, pady=(0, 14))
+
+        prof_card = self._card(box)
+        prof_card.pack(fill="x", pady=6)
+        head = ctk.CTkFrame(prof_card, fg_color="transparent")
+        head.pack(fill="x", padx=16, pady=(12, 2))
+        ctk.CTkLabel(head, text="Сборка", font=ctk.CTkFont(size=13),
+                     text_color=p["muted"]).pack(side="left")
+        self.prof_info = ctk.CTkLabel(head, text="", font=ctk.CTkFont(size=12),
+                                      text_color=p["muted"])
+        self.prof_info.pack(side="right")
+        self.prof_menu = ctk.CTkOptionMenu(prof_card, height=38, font=ctk.CTkFont(size=14),
+                                           fg_color=p["panel"], button_color=p["border"],
+                                           button_hover_color=p["accent"], dropdown_fg_color=p["panel"],
+                                           dropdown_hover_color=p["card"], dynamic_resizing=False,
+                                           values=["— нет сборок —"], command=self._on_profile_select)
+        self.prof_menu.pack(fill="x", padx=16, pady=(0, 14))
+
+        self.play_btn = ctk.CTkButton(box, text="Играть", height=52, corner_radius=10,
+                                      font=ctk.CTkFont(size=18, weight="bold"),
+                                      fg_color=p["accent"], hover_color=p["accent_hover"],
+                                      text_color="#14121f", command=self._play)
+        self.play_btn.pack(fill="x", pady=(14, 8))
+
+        row = ctk.CTkFrame(box, fg_color="transparent")
+        row.pack(fill="x", pady=4)
+        for i, (label, kind) in enumerate((("📁  Моды", "mods"), ("📁  Текстуры", "resourcepacks"))):
+            b = ctk.CTkButton(row, text=label, height=44, anchor="w",
+                              font=ctk.CTkFont(size=14), fg_color=p["card"], hover_color=p["border"],
+                              text_color=p["text"],
+                              command=lambda k=kind: self._open_profile_folder(k))
+            b.grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 6, 6 if i == 0 else 0))
+            row.grid_columnconfigure(i, weight=1)
+            setattr(self, f"btn_{kind}", b)
+
+        self.status_label = ctk.CTkLabel(box, text="Готов к запуску", font=ctk.CTkFont(size=12),
+                                         text_color=p["muted"])
+        self.status_label.pack(anchor="w", pady=(10, 0))
+
+        mon = self._card(box)
+        mon.pack(fill="x", pady=6)
+        ctk.CTkLabel(mon, text="Нагрузка игры", font=ctk.CTkFont(size=13, weight="bold"),
+                     text_color=p["text"]).pack(anchor="w", padx=16, pady=(12, 2))
+        self.game_usage = ctk.CTkLabel(mon, text=monitor.describe({"procs": 0}),
+                                       font=ctk.CTkFont(size=12), text_color=p["muted"])
+        self.game_usage.pack(anchor="w", padx=16, pady=(0, 12))
+        self._monitor(self.game_usage, core.game_pid)
+
+    def _refresh_home(self) -> None:
+        if not hasattr(self, "play_btn"):
+            return
+        self.nick_entry.delete(0, "end")
+        self.nick_entry.insert(0, self.cfg["nickname"])
+        names = [pr["name"] for pr in self.cfg["profiles"]]
+        self.prof_menu.configure(values=names or ["— нет сборок —"])
+        prof = self._selected_profile()
+        if prof:
+            self.prof_menu.set(prof["name"])
+            self.prof_info.configure(
+                text=f"{CORE_LABELS.get(prof['core'], prof['core'])} · {prof['version']}")
+        else:
+            self.prof_menu.set(names[0] if names else "— нет сборок —")
+            self.prof_info.configure(text="")
+        self._update_folder_buttons()
+
+    def _update_folder_buttons(self) -> None:
+        prof = self._selected_profile()
+        self.btn_mods.configure(state="normal" if prof and prof["core"] in core.CORE_SUPPORTS_MODS
+                                else "disabled")
+        self.btn_resourcepacks.configure(state="normal" if prof else "disabled")
+
+    def _on_profile_select(self, name: str) -> None:
+        prof = next((pr for pr in self.cfg["profiles"] if pr["name"] == name), None)
+        if prof:
+            self.cfg["selected_profile"] = prof["id"]
+            self.save()
+        self._refresh_home()
+
+    def _open_profile_folder(self, kind: str) -> None:
+        prof = self._selected_profile()
+        if prof:
+            core.open_folder(core.profile_dir(prof) / kind)
+
+    def _play(self) -> None:
+        prof = self._selected_profile()
+        nick = self.nick_entry.get().strip()
+        if not prof:
+            messagebox.showinfo("Нет сборки", "Создайте сборку во вкладке «Сборки».")
+            return
+        if not nick or len(nick) > 16:
+            messagebox.showwarning("Ник", "Ник должен быть от 1 до 16 символов.")
+            return
+        if core.running():
+            messagebox.showinfo("Запущено", "Игра уже запущена.")
+            return
+        self.cfg["nickname"] = nick
+        self.cfg["selected_profile"] = prof["id"]
+        self.save()
+        self.play_btn.configure(state="disabled", text="Запуск…")
+        self.status_label.configure(text="Подготовка…")
+        threading.Thread(target=self._play_worker, args=(dict(prof), nick), daemon=True).start()
+
+    def _play_worker(self, prof: dict, nick: str) -> None:
+        try:
+            if not core.is_installed(prof):
+                self.after(0, lambda: self.status_label.configure(
+                    text=f"Установка {CORE_LABELS[prof['core']]} {prof['version']}…"))
+                core.install(prof)
+                for pr in self.cfg["profiles"]:
+                    if pr["id"] == prof["id"]:
+                        pr.update(prof)
+                self.save()
+            self.after(0, lambda: self.status_label.configure(text="Запуск игры…"))
+            core.launch(prof, nick, self.cfg["min_ram_mb"], self.cfg["max_ram_mb"])
+            self.after(0, self._after_launch)
+        except Exception as exc:
+            core.log(str(exc))
+            self.after(0, lambda m=str(exc): self._play_failed(m))
+
+    def _play_failed(self, msg: str) -> None:
+        self.play_btn.configure(state="normal", text="Играть")
+        self.status_label.configure(text="Ошибка — см. вкладку «Логи»", text_color=self.p["danger"])
+        messagebox.showerror("Ошибка запуска", msg)
+
+    def _after_launch(self) -> None:
+        self.play_btn.configure(state="normal", text="Играть")
+        self.status_label.configure(text="Игра запущена", text_color=self.p["ok"])
+        behaviour = self.cfg["on_launch"]
+        if behaviour == "hide":
+            self.iconify()
+        elif behaviour == "close":
+            self.save()
+            self.destroy()
+
+    # --- profiles ----------------------------------------------------------
+
+    def _page_profiles(self) -> None:
+        p, c = self.p, self.content
+        self._title(c, "Сборки")
+
+        form = self._card(c)
+        form.pack(fill="x", padx=20, pady=6)
+        grid = ctk.CTkFrame(form, fg_color="transparent")
+        grid.pack(fill="x", padx=16, pady=14)
+        for i in range(3):
+            grid.grid_columnconfigure(i, weight=1)
+
+        ctk.CTkLabel(grid, text="Название", font=ctk.CTkFont(size=12),
+                     text_color=p["muted"]).grid(row=0, column=0, sticky="w", padx=(0, 8))
+        ctk.CTkLabel(grid, text="Ядро", font=ctk.CTkFont(size=12),
+                     text_color=p["muted"]).grid(row=0, column=1, sticky="w", padx=8)
+        ctk.CTkLabel(grid, text="Версия", font=ctk.CTkFont(size=12),
+                     text_color=p["muted"]).grid(row=0, column=2, sticky="w", padx=(8, 0))
+
+        self.prof_name = ctk.CTkEntry(grid, height=38, placeholder_text="Моя сборка",
+                                      fg_color=p["panel"], border_color=p["border"])
+        self.prof_name.grid(row=1, column=0, sticky="ew", padx=(0, 8), pady=(2, 0))
+        self.prof_core = ctk.CTkOptionMenu(grid, height=38, values=list(CORE_LABELS.values())[:5],
+                                           fg_color=p["panel"], button_color=p["border"],
+                                           dropdown_fg_color=p["panel"], dynamic_resizing=False)
+        self.prof_core.grid(row=1, column=1, sticky="ew", padx=8, pady=(2, 0))
+        self.prof_ver = ctk.CTkComboBox(grid, height=38, values=self.versions[:200],
+                                        fg_color=p["panel"], border_color=p["border"],
+                                        button_color=p["border"], dropdown_fg_color=p["panel"])
+        self.prof_ver.set(self.versions[0] if self.versions else "")
+        self.prof_ver.grid(row=1, column=2, sticky="ew", padx=(8, 0), pady=(2, 0))
+
+        ctk.CTkButton(form, text="Создать сборку", height=38, font=ctk.CTkFont(size=14),
+                      fg_color=p["accent"], hover_color=p["accent_hover"], text_color="#14121f",
+                      command=self._create_profile).pack(fill="x", padx=16, pady=(0, 14))
+
+        self.list_frame = ctk.CTkScrollableFrame(c, fg_color="transparent")
+        self.list_frame.pack(fill="both", expand=True, padx=20, pady=(6, 16))
+        self._render_profiles()
+
+    def _render_profiles(self) -> None:
+        p = self.p
+        for w in self.list_frame.winfo_children():
+            w.destroy()
+        if not self.cfg["profiles"]:
+            ctk.CTkLabel(self.list_frame, text="Сборок пока нет", text_color=p["muted"],
+                         font=ctk.CTkFont(size=13)).pack(anchor="w", pady=10)
+            return
+        for prof in self.cfg["profiles"]:
+            row = self._card(self.list_frame)
+            row.pack(fill="x", pady=4)
+            ctk.CTkLabel(row, text=prof["name"], font=ctk.CTkFont(size=14, weight="bold"),
+                         text_color=p["text"]).pack(side="left", padx=16, pady=12)
+            ctk.CTkLabel(row, text=f"{CORE_LABELS.get(prof['core'], prof['core'])} · {prof['version']}",
+                         font=ctk.CTkFont(size=12), text_color=p["muted"]).pack(side="left", padx=4)
+            ctk.CTkButton(row, text="Удалить", width=90, height=30, fg_color="transparent",
+                          hover_color=p["border"], text_color=p["danger"],
+                          command=lambda pr=prof: self._delete_profile(pr)).pack(side="right", padx=12)
+
+    def _create_profile(self) -> None:
+        name = self.prof_name.get().strip()
+        ver = self.prof_ver.get().strip()
+        core_key = {v: k for k, v in CORE_LABELS.items()}[self.prof_core.get()]
+        if not name:
+            messagebox.showwarning("Сборка", "Введите название сборки.")
+            return
+        if not ver:
+            messagebox.showwarning("Сборка", "Выберите версию игры.")
+            return
+        if any(pr["name"].lower() == name.lower() for pr in self.cfg["profiles"]):
+            messagebox.showwarning("Сборка", "Сборка с таким названием уже существует.")
+            return
+        prof = {"id": uuid4().hex[:8], "name": name, "core": core_key, "version": ver}
+        self.cfg["profiles"].append(prof)
+        self.cfg["selected_profile"] = prof["id"]
+        self.save()
+        core.log(f"создана сборка «{name}» ({core_key} {ver})")
+        self.prof_name.delete(0, "end")
+        self._render_profiles()
+
+    def _delete_profile(self, prof: dict) -> None:
+        if not messagebox.askyesno("Удаление", f"Удалить сборку «{prof['name']}» вместе с файлами?"):
+            return
+        core.delete_profile(prof)
+        self.cfg["profiles"] = [pr for pr in self.cfg["profiles"] if pr["id"] != prof["id"]]
+        if self.cfg["selected_profile"] == prof["id"]:
+            self.cfg["selected_profile"] = self.cfg["profiles"][0]["id"] if self.cfg["profiles"] else None
+        self.save()
+        self._render_profiles()
+
+    # --- logs --------------------------------------------------------------
+
+    def _page_logs(self) -> None:
+        p, c = self.p, self.content
+        self._title(c, "Логи")
+
+        bar = ctk.CTkFrame(c, fg_color="transparent")
+        bar.pack(fill="x", padx=20, pady=(0, 6))
+        for text, cmd in (("Сохранить…", self._save_logs), ("Открыть папку", lambda: core.open_folder(paths.LOGS)),
+                          ("Очистить", self._clear_logs)):
+            ctk.CTkButton(bar, text=text, width=120, height=32, fg_color=p["card"],
+                          hover_color=p["border"], command=cmd).pack(side="left", padx=(0, 6))
+
+        self.log_box = ctk.CTkTextbox(c, corner_radius=12, fg_color=p["panel"], border_color=p["border"],
+                                      border_width=1, font=ctk.CTkFont(family="Consolas", size=12),
+                                      text_color=p["muted"], state="disabled", wrap="word")
+        self.log_box.pack(fill="both", expand=True, padx=20, pady=(0, 16))
+
+    def _save_logs(self) -> None:
+        path = filedialog.asksaveasfilename(defaultextension=".log", initialdir=str(paths.LOGS),
+                                           initialfile=f"nexus-{time.strftime('%Y%m%d-%H%M%S')}.log",
+                                           filetypes=[("Лог", "*.log"), ("Все файлы", "*.*")])
+        if path:
+            Path(path).write_text(self.log_box.get("1.0", "end"), encoding="utf-8")
+            core.log(f"логи сохранены: {path}")
+
+    def _clear_logs(self) -> None:
+        self.log_box.configure(state="normal")
+        self.log_box.delete("1.0", "end")
+        self.log_box.configure(state="disabled")
+
+    # --- servers -----------------------------------------------------------
+
+    def _page_servers(self) -> None:
+        self._render_server_list()
+
+    def _render_server_list(self) -> None:
+        p, c = self.p, self.content
+        for w in c.winfo_children():
+            w.destroy()
+        self.server_view = None
+        self._title(c, "Серверы")
+
+        form = self._card(c)
+        form.pack(fill="x", padx=20, pady=6)
+        grid = ctk.CTkFrame(form, fg_color="transparent")
+        grid.pack(fill="x", padx=16, pady=14)
+        for i in range(3):
+            grid.grid_columnconfigure(i, weight=1)
+        labels = ["Название", "Ядро", "Версия"]
+        for i, t in enumerate(labels):
+            ctk.CTkLabel(grid, text=t, font=ctk.CTkFont(size=12), text_color=p["muted"]).grid(
+                row=0, column=i, sticky="w", padx=(0, 8) if i == 0 else 8)
+        self.srv_name = ctk.CTkEntry(grid, height=38, placeholder_text="Локальный сервер",
+                                     fg_color=p["panel"], border_color=p["border"])
+        self.srv_name.grid(row=1, column=0, sticky="ew", padx=(0, 8), pady=(2, 0))
+        self.srv_core = ctk.CTkOptionMenu(grid, height=38, values=[CORE_LABELS[k] for k in servers.CORES],
+                                          fg_color=p["panel"], button_color=p["border"],
+                                          dropdown_fg_color=p["panel"], dynamic_resizing=False)
+        self.srv_core.grid(row=1, column=1, sticky="ew", padx=8, pady=(2, 0))
+        self.srv_ver = ctk.CTkComboBox(grid, height=38, values=self.versions[:200],
+                                       fg_color=p["panel"], border_color=p["border"],
+                                       button_color=p["border"], dropdown_fg_color=p["panel"])
+        self.srv_ver.set(self.versions[0] if self.versions else "")
+        self.srv_ver.grid(row=1, column=2, sticky="ew", padx=(8, 0), pady=(2, 0))
+
+        ram = ctk.CTkFrame(form, fg_color="transparent")
+        ram.pack(fill="x", padx=16, pady=(0, 4))
+        self.srv_min = self._ram_slider(ram, "Мин. ОЗУ", 512, 2048, "min_ram")
+        self.srv_max = self._ram_slider(ram, "Макс. ОЗУ", 2048, core.ram_limit_mb(), "max_ram")
+        ctk.CTkButton(form, text="Создать сервер", height=38, font=ctk.CTkFont(size=14),
+                      fg_color=p["accent"], hover_color=p["accent_hover"], text_color="#14121f",
+                      command=self._create_server).pack(fill="x", padx=16, pady=(4, 14))
+
+        lst = ctk.CTkScrollableFrame(c, fg_color="transparent")
+        lst.pack(fill="both", expand=True, padx=20, pady=(6, 16))
+        if not self.cfg.get("servers"):
+            ctk.CTkLabel(lst, text="Серверов пока нет", text_color=p["muted"],
+                         font=ctk.CTkFont(size=13)).pack(anchor="w", pady=10)
+        for srv in self.cfg.get("servers", []):
+            row = self._card(lst)
+            row.pack(fill="x", pady=4)
+            ctk.CTkLabel(row, text=srv["name"], font=ctk.CTkFont(size=14, weight="bold"),
+                         text_color=p["text"]).pack(side="left", padx=16, pady=12)
+            state = "● работает" if servers.is_running(srv) else ""
+            ctk.CTkLabel(row, text=f"{CORE_LABELS.get(srv['core'], srv['core'])} · {srv['version']} {state}",
+                         font=ctk.CTkFont(size=12),
+                         text_color=p["ok"] if state else p["muted"]).pack(side="left", padx=4)
+            ctk.CTkButton(row, text="Панель", width=100, height=30, fg_color=p["panel"],
+                          hover_color=p["border"],
+                          command=lambda s=srv: self._open_server(s)).pack(side="right", padx=12)
+
+    def _ram_slider(self, parent, label: str, lo: int, hi: int, key: str) -> ctk.CTkSlider:
+        p = self.p
+        wrap = ctk.CTkFrame(parent, fg_color="transparent")
+        wrap.pack(side="left", fill="x", expand=True, padx=(0, 12))
+        head = ctk.CTkFrame(wrap, fg_color="transparent")
+        head.pack(fill="x")
+        ctk.CTkLabel(head, text=label, font=ctk.CTkFont(size=12),
+                     text_color=p["muted"]).pack(side="left")
+        val = ctk.CTkLabel(head, text=f"{lo} МБ", font=ctk.CTkFont(size=12),
+                           text_color=p["text"])
+        val.pack(side="right")
+        sl = ctk.CTkSlider(wrap, from_=lo, to=hi, number_of_steps=(hi - lo) // 512,
+                           progress_color=p["accent"], button_color=p["accent"],
+                           button_hover_color=p["accent_hover"], fg_color=p["border"],
+                           command=lambda v: val.configure(text=f"{int(v)} МБ"))
+        sl.set(lo)
+        sl.pack(fill="x", pady=(6, 0))
+        sl._label = val  # type: ignore[attr-defined]
+        return sl
+
+    def _create_server(self) -> None:
+        name = self.srv_name.get().strip()
+        ver = self.srv_ver.get().strip()
+        core_key = {v: k for k, v in CORE_LABELS.items()}[self.srv_core.get()]
+        if not name or not ver:
+            messagebox.showwarning("Сервер", "Заполните название и версию.")
+            return
+        mn = int(round(self.srv_min.get() / 512) * 512)  # type: ignore[attr-defined]
+        mx = int(round(self.srv_max.get() / 512) * 512)  # type: ignore[attr-defined]
+        srv = {"id": uuid4().hex[:8], "name": name, "core": core_key, "version": ver,
+               "min_ram": mn, "max_ram": max(mx, mn), "port": 25565}
+        self.cfg.setdefault("servers", []).append(srv)
+        self.save()
+        core.log(f"создан сервер «{name}» ({core_key} {ver})")
+        self.srv_name.delete(0, "end")
+        self._render_server_list()
+
+    def _open_server(self, srv: dict) -> None:
+        p, c = self.p, self.content
+        for w in c.winfo_children():
+            w.destroy()
+        self.server_view = srv
+        self._title(c, srv["name"])
+
+        bar = ctk.CTkFrame(c, fg_color="transparent")
+        bar.pack(fill="x", padx=20, pady=(0, 6))
+        ctk.CTkButton(bar, text="← Назад", width=90, height=32, fg_color=p["card"],
+                      hover_color=p["border"], command=self._render_server_list).pack(side="left", padx=(0, 6))
+        self.srv_status = ctk.CTkLabel(bar, text="", font=ctk.CTkFont(size=12), text_color=p["muted"])
+        self.srv_status.pack(side="left", padx=8)
+        self.srv_start_btn = ctk.CTkButton(bar, text="Запуск", width=100, height=32,
+                                           fg_color=p["accent"], hover_color=p["accent_hover"],
+                                           text_color="#14121f", command=lambda: self._start_server(srv))
+        self.srv_start_btn.pack(side="right", padx=(6, 0))
+        self.srv_stop_btn = ctk.CTkButton(bar, text="Стоп", width=90, height=32,
+                                          fg_color=p["card"], hover_color=p["border"],
+                                          text_color=p["danger"],
+                                          command=lambda: servers.stop(srv))
+        self.srv_stop_btn.pack(side="right", padx=(6, 0))
+        ctk.CTkButton(bar, text="Папка", width=80, height=32, fg_color=p["card"],
+                      hover_color=p["border"],
+                      command=lambda: core.open_folder(servers.server_dir(srv))).pack(side="right", padx=(6, 0))
+        ctk.CTkButton(bar, text="Удалить", width=90, height=32, fg_color="transparent",
+                      hover_color=p["border"], text_color=p["danger"],
+                      command=lambda: self._delete_server(srv)).pack(side="right", padx=(6, 0))
+
+        self.srv_usage = ctk.CTkLabel(c, text=monitor.describe({"procs": 0}),
+                                      font=ctk.CTkFont(size=12), text_color=p["muted"])
+        self.srv_usage.pack(anchor="w", padx=24, pady=(0, 6))
+        self._monitor(self.srv_usage, lambda s=srv: servers.pid(s))
+
+        self.srv_console = ctk.CTkTextbox(c, corner_radius=12, fg_color="#0c0c14",
+                                          border_color=p["border"], border_width=1,
+                                          font=ctk.CTkFont(family="Consolas", size=12),
+                                          text_color=p["muted"], state="disabled", wrap="word")
+        self.srv_console.pack(fill="both", expand=True, padx=20, pady=(0, 6))
+        self._render_console(srv)
+
+        cmd_row = ctk.CTkFrame(c, fg_color="transparent")
+        cmd_row.pack(fill="x", padx=20, pady=(0, 6))
+        self.srv_cmd = ctk.CTkEntry(cmd_row, height=34, placeholder_text="команда для консоли, напр. list",
+                                    fg_color=p["panel"], border_color=p["border"])
+        self.srv_cmd.pack(side="left", fill="x", expand=True, padx=(0, 6))
+        self.srv_cmd.bind("<Return>", lambda _e: self._send_command(srv))
+        ctk.CTkButton(cmd_row, text="Отправить", width=110, height=34, fg_color=p["card"],
+                      hover_color=p["border"], command=lambda: self._send_command(srv)).pack(side="left")
+
+        props_card = self._card(c)
+        props_card.pack(fill="x", padx=20, pady=(0, 16))
+        props = servers.read_properties(srv)
+        row = ctk.CTkFrame(props_card, fg_color="transparent")
+        row.pack(fill="x", padx=16, pady=14)
+        for i in range(4):
+            row.grid_columnconfigure(i, weight=1)
+
+        ctk.CTkLabel(row, text="MOTD", font=ctk.CTkFont(size=12), text_color=p["muted"]).grid(
+            row=0, column=0, sticky="w", padx=(0, 8))
+        self.p_motd = ctk.CTkEntry(row, height=34, fg_color=p["panel"], border_color=p["border"])
+        self.p_motd.insert(0, props.get("motd", srv["name"]))
+        self.p_motd.grid(row=1, column=0, sticky="ew", padx=(0, 8))
+
+        ctk.CTkLabel(row, text="Порт", font=ctk.CTkFont(size=12), text_color=p["muted"]).grid(
+            row=0, column=1, sticky="w", padx=8)
+        self.p_port = ctk.CTkEntry(row, height=34, fg_color=p["panel"], border_color=p["border"])
+        self.p_port.insert(0, props.get("server-port", str(srv.get("port", 25565))))
+        self.p_port.grid(row=1, column=1, sticky="ew", padx=8)
+
+        ctk.CTkLabel(row, text="Сложность", font=ctk.CTkFont(size=12), text_color=p["muted"]).grid(
+            row=0, column=2, sticky="w", padx=8)
+        self.p_diff = ctk.CTkOptionMenu(row, height=34, values=DIFFICULTIES, fg_color=p["panel"],
+                                        button_color=p["border"], dropdown_fg_color=p["panel"],
+                                        dynamic_resizing=False)
+        self.p_diff.set(props.get("difficulty", "normal"))
+        self.p_diff.grid(row=1, column=2, sticky="ew", padx=8)
+
+        ctk.CTkLabel(row, text="Online mode", font=ctk.CTkFont(size=12), text_color=p["muted"]).grid(
+            row=0, column=3, sticky="w", padx=(8, 0))
+        self.p_online = ctk.CTkOptionMenu(row, height=34, values=["true", "false"],
+                                          fg_color=p["panel"], button_color=p["border"],
+                                          dropdown_fg_color=p["panel"], dynamic_resizing=False)
+        self.p_online.set(props.get("online-mode", "true"))
+        self.p_online.grid(row=1, column=3, sticky="ew", padx=(8, 0))
+        ctk.CTkButton(row, text="Сохранить настройки", height=34, fg_color=p["panel"],
+                      hover_color=p["border"], command=lambda: self._save_props(srv)).grid(
+            row=2, column=0, columnspan=4, sticky="ew", pady=(10, 0))
+
+    def _render_console(self, srv: dict) -> None:
+        self.srv_console.configure(state="normal")
+        self.srv_console.delete("1.0", "end")
+        self.srv_console.insert("end", "\n".join(self.console_buffers.get(srv["id"], deque())))
+        self.srv_console.see("end")
+        self.srv_console.configure(state="disabled")
+
+    def _append_console(self, srv: dict, line: str) -> None:
+        buf = self.console_buffers.setdefault(srv["id"], deque(maxlen=2000))
+        buf.append(line)
+
+        def push() -> None:
+            if getattr(self, "server_view", None) is srv and hasattr(self, "srv_console"):
+                self.srv_console.configure(state="normal")
+                self.srv_console.insert("end", line + "\n")
+                self.srv_console.see("end")
+                self.srv_console.configure(state="disabled")
+                self._refresh_server_status(srv)
+
+        self.after(0, push)
+
+    def _monitor(self, label, pid_getter) -> None:
+        """Обновляет строку CPU/RAM, пока виджет жив (перестройка страницы её гасит)."""
+        def tick() -> None:
+            if not label.winfo_exists():
+                return
+            stats = monitor.stats([pid_getter()])
+            label.configure(text=monitor.describe(stats),
+                            text_color=self.p["ok"] if stats["procs"] else self.p["muted"])
+            self.after(2000, tick)
+
+        tick()
+
+    def _refresh_server_status(self, srv: dict) -> None:
+        if getattr(self, "server_view", None) is srv and hasattr(self, "srv_status"):
+            alive = servers.is_running(srv)
+            self.srv_status.configure(text="работает" if alive else "остановлен",
+                                      text_color=self.p["ok"] if alive else self.p["muted"])
+
+    def _start_server(self, srv: dict) -> None:
+        if servers.is_running(srv):
+            return
+        self.srv_start_btn.configure(state="disabled", text="Запуск…")
+
+        def work() -> None:
+            try:
+                servers.start(srv, lambda line, s=srv: self._append_console(s, line))
+                self.after(0, lambda: (self.srv_start_btn.configure(state="normal", text="Запуск"),
+                                       self._refresh_server_status(srv)))
+            except Exception as exc:
+                self.after(0, lambda m=str(exc): self._server_failed(m))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _server_failed(self, msg: str) -> None:
+        core.log(f"сервер: {msg}")
+        if hasattr(self, "srv_start_btn"):
+            self.srv_start_btn.configure(state="normal", text="Запуск")
+        messagebox.showerror("Ошибка сервера", msg)
+
+    def _send_command(self, srv: dict) -> None:
+        text = self.srv_cmd.get().strip()
+        if not text:
+            return
+        self._append_console(srv, f"> {text}")
+        try:
+            servers.command(srv, text)
+        except OSError:
+            self._append_console(srv, "[нет активного сервера]")
+        self.srv_cmd.delete(0, "end")
+
+    def _save_props(self, srv: dict) -> None:
+        port = self.p_port.get().strip()
+        servers.write_properties(srv, {
+            "motd": self.p_motd.get().strip() or srv["name"],
+            "server-port": port if port.isdigit() else "25565",
+            "difficulty": self.p_diff.get(),
+            "online-mode": self.p_online.get(),
+        })
+        srv["port"] = int(port) if port.isdigit() else 25565
+        self.save()
+        core.log(f"настройки сервера «{srv['name']}» сохранены")
+
+    def _delete_server(self, srv: dict) -> None:
+        if not messagebox.askyesno("Удаление", f"Удалить сервер «{srv['name']}» и его мир?"):
+            return
+        servers.remove(srv)
+        self.cfg["servers"] = [s for s in self.cfg.get("servers", []) if s["id"] != srv["id"]]
+        self.console_buffers.pop(srv["id"], None)
+        self.save()
+        self._render_server_list()
+
+    # --- settings ----------------------------------------------------------
+
+    def _page_settings(self) -> None:
+        p, c = self.p, self.content
+        self._title(c, "Настройки")
+
+        card = self._card(c)
+        card.pack(fill="x", padx=20, pady=6)
+        ctk.CTkLabel(card, text="Память", font=ctk.CTkFont(size=15, weight="bold"),
+                     text_color=p["text"]).pack(anchor="w", padx=16, pady=(14, 6))
+
+        ram = ctk.CTkFrame(card, fg_color="transparent")
+        ram.pack(fill="x", padx=16)
+        lim = core.ram_limit_mb()
+        self.set_min = self._ram_slider(ram, "Минимум", 512, lim, "min")
+        self.set_max = self._ram_slider(ram, "Максимум", 1024, lim, "max")
+        self.set_min.set(self.cfg["min_ram_mb"])
+        self.set_max.set(self.cfg["max_ram_mb"])
+        self.set_min._label.configure(text=f"{self.cfg['min_ram_mb']} MB")
+        self.set_max._label.configure(text=f"{self.cfg['max_ram_mb']} MB")
+        self.set_min.configure(command=lambda v: self._set_ram("min", v))
+        self.set_max.configure(command=lambda v: self._set_ram("max", v))
+
+        ctk.CTkLabel(card, text="", height=6).pack()
+        ctk.CTkLabel(card, text="Оформление", font=ctk.CTkFont(size=15, weight="bold"),
+                     text_color=p["text"]).pack(anchor="w", padx=16, pady=(6, 6))
+        theme_row = ctk.CTkFrame(card, fg_color="transparent")
+        theme_row.pack(fill="x", padx=16, pady=(0, 14))
+        ctk.CTkLabel(theme_row, text="Цветовая схема", font=ctk.CTkFont(size=13),
+                     text_color=p["muted"]).pack(side="left")
+        self.theme_menu = ctk.CTkOptionMenu(theme_row, width=170, height=34,
+                                            values=theme.SCHEME_NAMES, fg_color=p["panel"],
+                                            button_color=p["border"], dropdown_fg_color=p["panel"],
+                                            dynamic_resizing=False, command=self._set_theme)
+        self.theme_menu.set(self.cfg["theme"])
+        self.theme_menu.pack(side="right")
+
+        card2 = self._card(c)
+        card2.pack(fill="x", padx=20, pady=6)
+        ctk.CTkLabel(card2, text="При запуске игры", font=ctk.CTkFont(size=15, weight="bold"),
+                     text_color=p["text"]).pack(anchor="w", padx=16, pady=(14, 6))
+        beh_row = ctk.CTkFrame(card2, fg_color="transparent")
+        beh_row.pack(fill="x", padx=16, pady=(0, 14))
+        ctk.CTkLabel(beh_row, text="Поведение лаунчера", font=ctk.CTkFont(size=13),
+                     text_color=p["muted"]).pack(side="left")
+        self.beh_menu = ctk.CTkOptionMenu(beh_row, width=200, height=34,
+                                          values=list(BEHAVIOURS), fg_color=p["panel"],
+                                          button_color=p["border"], dropdown_fg_color=p["panel"],
+                                          dynamic_resizing=False, command=self._set_behaviour)
+        self.beh_menu.set(BEHAVIOURS_REV.get(self.cfg["on_launch"], "Скрыть окно"))
+        self.beh_menu.pack(side="right")
+
+        card3 = self._card(c)
+        card3.pack(fill="x", padx=20, pady=6)
+        ctk.CTkLabel(card3, text="Данные", font=ctk.CTkFont(size=15, weight="bold"),
+                     text_color=p["text"]).pack(anchor="w", padx=16, pady=(14, 4))
+        ctk.CTkLabel(card3, text=str(paths.ROOT), font=ctk.CTkFont(size=12),
+                     text_color=p["muted"]).pack(anchor="w", padx=16, pady=(0, 8))
+        ctk.CTkButton(card3, text="Открыть папку данных", height=34, fg_color=p["panel"],
+                      hover_color=p["border"],
+                      command=lambda: core.open_folder(paths.ROOT)).pack(anchor="w", padx=16, pady=(0, 14))
+
+    def _set_ram(self, which: str, value: float) -> None:
+        value = int(round(value / 512) * 512)
+        value = max(512, min(value, core.ram_limit_mb()))
+        if which == "min":
+            value = min(value, self.cfg["max_ram_mb"])
+            self.cfg["min_ram_mb"] = value
+            slider = self.set_min
+        else:
+            value = max(value, self.cfg["min_ram_mb"])
+            self.cfg["max_ram_mb"] = value
+            slider = self.set_max
+        slider.set(value)
+        slider._label.configure(text=f"{value} МБ")  # type: ignore[attr-defined]
+        self.save()
+
+    def _set_theme(self, name: str) -> None:
+        self.cfg["theme"] = name
+        self.save()
+        self.p = theme.palette(name)
+        self._rebuild()
+
+    def _set_behaviour(self, label: str) -> None:
+        self.cfg["on_launch"] = BEHAVIOURS[label]
+        self.save()
+
+
+def run() -> None:
+    app = App()
+    app.mainloop()

@@ -1,0 +1,5 @@
+customtkinter>=5.2
+pillow>=10
+minecraft-launcher-lib>=6
+psutil>=6
+pyinstaller>=6
