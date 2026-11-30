@@ -46,8 +46,10 @@ def subscribe(cb) -> None:
 
 # --- java ------------------------------------------------------------------
 
-# MC version -> Mojang runtime component (see runtime.get_version_runtime_information)
+# ponytail: угадывание по номеру ломается на новых схемах версий (26.3 = Java 25),
+# поэтому компонент берём из javaVersion манифеста, таблица — офлайн-фолбэк.
 _JAVA_RUNTIME_TABLE = [
+    (1, 26, 0, "java-runtime-epsilon"),
     (1, 20, 5, "java-runtime-delta"),
     (1, 18, 0, "java-runtime-gamma"),
     (1, 17, 0, "java-runtime-beta"),
@@ -82,17 +84,33 @@ def ram_limit_mb() -> int:
 
 
 
+def _version_number(ver: str) -> tuple[int, ...]:
+    """'1.21.4' -> (1, 21, 4), '26.3' -> (1, 26, 3): сравниваем одним ключом."""
+    parts = tuple(int(p) for p in re.findall(r"\d+", ver)[:3])
+    if parts and parts[0] > 1:
+        return (1,) + parts
+    return parts + (0,) * (3 - len(parts))
+
+
 def _java_component(mc_version: str) -> str:
-    parts = [int(p) for p in re.findall(r"\d+", mc_version)[:3]]
-    key = tuple((parts + [0, 0, 0])[:3])
+    key = _version_number(mc_version)
     for a, b, c, comp in _JAVA_RUNTIME_TABLE:
         if key >= (a, b, c):
             return comp
     return "jre-legacy"
 
 
+def _java_from_manifest(mc_version: str) -> str | None:
+    """Компонент Java по данным Mojang — источник истины вместо угадывания."""
+    try:
+        info = mll.runtime.get_version_runtime_information(mc_version, str(paths.GAME))
+    except Exception:
+        return None
+    return (info or {}).get("name")
+
+
 def ensure_java(mc_version: str) -> str:
-    comp = _java_component(mc_version)
+    comp = _java_from_manifest(mc_version) or _java_component(mc_version)
     exe = mll.runtime.get_executable_path(comp, str(paths.GAME))
     if exe and Path(exe).exists():
         return exe
@@ -150,15 +168,29 @@ def _loader_id(loader: str, mc_version: str, fallback: str) -> str:
     return max(matches, key=len) if matches else fallback
 
 
+def _neoforge_prefix(mc_version: str) -> str:
+    """NeoForge 20.x -> "20.2.", 26.3 -> "26.3.".
+
+    ponytail: minecraft-launcher-lib приводит 26.3 к "1.26.3" и не находит ни одной
+    сборки, поэтому префикс считаем сами.
+    """
+    nums = [int(n) for n in re.findall(r"\d+", mc_version)[:3]]
+    if len(nums) > 1 and nums[0] == 1:  # 1.21.1 -> NeoForge "21.1."
+        nums = nums[1:]
+    if len(nums) < 2:
+        return ""
+    return ".".join(str(n) for n in nums[:2]) + "."
+
+
 def _neoforge_version(mc_version: str) -> str | None:
-    parts = mc_version.split(".")
-    if len(parts) < 3:
+    prefix = _neoforge_prefix(mc_version)
+    if not prefix:
         return None
-    prefix = f"{parts[1]}.{parts[2]}."
     xml = mll.utils.get_requests_response_cache(
         "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml").text
     versions = [v for v in re.findall(r"<version>([^<]+)</version>", xml) if v.startswith(prefix)]
-    return versions[-1] if versions else None
+    stable = [v for v in versions if "beta" not in v]
+    return (stable or versions)[-1] if versions else None
 
 
 def _install_neoforge(mc_version: str, java: str) -> str:
@@ -173,7 +205,10 @@ def _install_neoforge(mc_version: str, java: str) -> str:
             f"https://maven.neoforged.net/releases/net/neoforged/neoforge/{ver}/neoforge-{ver}-installer.jar",
             str(jar))
     log(f"запуск установщика NeoForge {ver}...", "install")
-    r = subprocess.run([java, "-jar", str(jar), "--installClient", str(paths.GAME)],
+    # ponytail: установщику нужен launcher_profiles.json, иначе "There is no
+    # minecraft launcher profile" и код возврата 1.
+    mll.vanilla_launcher.create_empty_vanilla_launcher_profiles_file(str(paths.GAME))
+    r = subprocess.run([java, "-jar", str(jar), "--install-client", str(paths.GAME)],
                        capture_output=True, text=True, encoding="utf-8", errors="replace")
     if r.returncode != 0:
         raise RuntimeError(f"NeoForge installer: {(r.stdout + r.stderr)[-600:]}")

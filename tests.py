@@ -68,6 +68,18 @@ def test_java_component() -> None:
     assert core._java_component("1.17.1") == "java-runtime-beta"
     assert core._java_component("1.16.5") == "jre-legacy"
     assert core._java_component("1.8.9") == "jre-legacy"
+    # схема версий сменилась: 26.3 — это не "1.26.3", а Java 25
+    assert core._java_component("26.3") == "java-runtime-epsilon"
+    assert core._version_number("26.3") == core._version_number("1.26.3")
+
+
+def test_neoforge_prefix() -> None:
+    from nexus import core
+
+    # 26.3 -> сборки NeoForge "26.3.x", старое 1.21.1 -> "21.1.x"
+    assert core._neoforge_prefix("26.3") == "26.3."
+    assert core._neoforge_prefix("1.21.1") == "21.1."
+    assert core._neoforge_prefix("1.20.6") == "20.6."
 
 
 def test_ram_limit() -> None:

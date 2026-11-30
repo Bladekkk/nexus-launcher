@@ -11,7 +11,7 @@ import customtkinter as ctk
 
 from . import core, monitor, paths, servers, theme
 
-FALLBACK_VERSIONS = ["1.21.4", "1.21.1", "1.20.6", "1.20.1", "1.19.4", "1.18.2", "1.16.5", "1.12.2", "1.8.9"]
+FALLBACK_VERSIONS = ["26.3", "1.21.4", "1.21.1", "1.20.6", "1.20.1", "1.19.4", "1.18.2", "1.16.5", "1.12.2", "1.8.9"]
 CORE_LABELS = {"vanilla": "Vanilla", "forge": "Forge", "neoforge": "NeoForge",
                "fabric": "Fabric", "quilt": "Quilt", "paper": "Paper"}
 BEHAVIOURS = {"Ничего не делать": "none", "Скрыть окно": "hide", "Закрыть лаунчер": "close"}
