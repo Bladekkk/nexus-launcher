@@ -101,7 +101,12 @@ def test_monitor_stats() -> None:
     deadline = time.time() + 1.5
     while time.time() < deadline:
         pass
-    assert monitor.stats([pid])["cpu"] > 0.5
+    s = monitor.stats([pid])
+    assert s["cpu"] > 0.5
+    # «типичный» процент — доля всей машины, а не сумма по потокам
+    assert 0 < s["pct"] <= 110, s
+    assert abs(s["pct"] - s["cpu"] * 100 / monitor.SYSTEM_CORES) < 1e-6
+    assert monitor.system_ram_mb() > 1024
     assert monitor.describe({"procs": 0}) == "процесс не запущен"
 
 

@@ -9,6 +9,9 @@ _cache: dict[int, psutil.Process] = {}
 # Процессы, привязанные только что: их CPU-дельта ещё не набралась,
 # первый замер дал бы мусор (сотни процентов на пустом окне).
 _fresh: set[int] = set()
+# «Типичный» процент: psutil отдаёт сумму по потокам, а мониторы показывают
+# долю от всей машины. Один замер на импорт — CPU-набор за сессию не меняется.
+SYSTEM_CORES = psutil.cpu_count() or 1
 
 
 def _track(pid: int) -> psutil.Process | None:
@@ -55,10 +58,15 @@ def stats(pids) -> dict:
             cpu_cores += pr.cpu_percent(None) / 100.0
         except psutil.Error:
             _cache.pop(pid, None)
-    return {"cpu": cpu_cores, "mb": mem_mb, "procs": alive}
+    return {"cpu": cpu_cores, "pct": cpu_cores / SYSTEM_CORES * 100.0,
+            "mb": mem_mb, "procs": alive}
+
+
+def system_ram_mb() -> float:
+    return psutil.virtual_memory().total / (1024 * 1024)
 
 
 def describe(s: dict) -> str:
     if not s["procs"]:
         return "процесс не запущен"
-    return f"CPU {s['cpu'] * 100:.0f}% · {s['cpu']:.2f} ядра · {s['mb']:.0f} МБ"
+    return f"CPU {s['pct']:.0f}% · {s['mb']:.0f} МБ"

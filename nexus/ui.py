@@ -4,7 +4,7 @@ import threading
 import time
 from collections import deque
 from pathlib import Path
-from tkinter import filedialog, messagebox
+from tkinter import Canvas, filedialog, messagebox
 from uuid import uuid4
 
 import customtkinter as ctk
@@ -17,6 +17,98 @@ CORE_LABELS = {"vanilla": "Vanilla", "forge": "Forge", "neoforge": "NeoForge",
 BEHAVIOURS = {"Ничего не делать": "none", "Скрыть окно": "hide", "Закрыть лаунчер": "close"}
 BEHAVIOURS_REV = {v: k for k, v in BEHAVIOURS.items()}
 DIFFICULTIES = ["peaceful", "easy", "normal", "hard"]
+
+
+def _blend(fg: str, bg: str, k: float) -> str:
+    """Смешивает hex-цвета — в TkCanvas нет альфа-канала."""
+    a = [int(fg[i:i + 2], 16) for i in (1, 3, 5)]
+    b = [int(bg[i:i + 2], 16) for i in (1, 3, 5)]
+    return "#" + "".join(f"{round(x * k + y * (1 - k)):02x}" for x, y in zip(a, b))
+
+
+class Meter(ctk.CTkFrame):
+    """Полосы CPU/RAM и спарклайн загрузки одного процесса (вместе с детьми)."""
+
+    def __init__(self, parent, p: dict, title: str, pid_getter, interval: int = 1500,
+                 points: int = 48) -> None:
+        super().__init__(parent, corner_radius=12, fg_color=p["card"])
+        self.p, self.pid_getter, self.interval = p, pid_getter, interval
+        # как в диспетчере задач: график сразу во всю ширину, просто плоский
+        self.hist: deque[float] = deque([0.0] * points, maxlen=points)
+        self.total_ram = monitor.system_ram_mb()
+
+        ctk.CTkLabel(self, text=title, font=ctk.CTkFont(size=13, weight="bold"),
+                     text_color=p["text"]).pack(anchor="w", padx=16, pady=(12, 6))
+        grid = ctk.CTkFrame(self, fg_color="transparent")
+        grid.pack(fill="x", padx=16)
+        self.cpu_val, self.cpu_bar = self._row(grid, 0, "CPU")
+        self.ram_val, self.ram_bar = self._row(grid, 1, "RAM")
+
+        self.canvas = Canvas(self, height=40, bg=p["card"], highlightthickness=0, bd=0)
+        self.canvas.pack(fill="x", padx=16, pady=(10, 12))
+        self.canvas.bind("<Configure>", lambda _e: self._draw_spark())
+        self.tick()
+
+    def _row(self, parent, row: int, name: str):
+        p = self.p
+        ctk.CTkLabel(parent, text=name, width=36, anchor="w",
+                     font=ctk.CTkFont(size=12), text_color=p["muted"]).grid(row=row, column=0, sticky="w")
+        val = ctk.CTkLabel(parent, text="—", width=124, anchor="w",
+                           font=ctk.CTkFont(size=12), text_color=p["text"])
+        val.grid(row=row, column=1, sticky="w")
+        bar = ctk.CTkProgressBar(parent, height=8, corner_radius=4,
+                                 progress_color=p["accent"], fg_color=p["border"])
+        bar.set(0)
+        bar.grid(row=row, column=2, sticky="ew", padx=(8, 0), pady=3)
+        parent.grid_columnconfigure(2, weight=1)
+        return val, bar
+
+    def tick(self) -> None:
+        if not self.winfo_exists():
+            return
+        p = self.p
+        s = monitor.stats([self.pid_getter()])
+        total = self.total_ram
+        if s["procs"]:
+            pct = s["pct"]
+            txt = f"{pct:.1f}%" if pct < 10 else f"{pct:.0f}%"
+            self.cpu_val.configure(text=txt, text_color=p["text"])
+            self.ram_val.configure(text=f"{s['mb'] / 1024:.2f} / {total / 1024:.1f} ГБ",
+                                   text_color=p["text"])
+            self.cpu_bar.set(min(1.0, s["pct"] / 100.0))
+            self.ram_bar.set(min(1.0, s["mb"] / total))
+            self.hist.append(s["pct"])
+        else:
+            self.cpu_val.configure(text="не запущен", text_color=p["muted"])
+            self.ram_val.configure(text="—", text_color=p["muted"])
+            self.cpu_bar.set(0)
+            self.ram_bar.set(0)
+            self.hist = deque([0.0] * self.hist.maxlen, maxlen=self.hist.maxlen)
+        self._draw_spark()
+        self.after(self.interval, self.tick)
+
+    def _draw_spark(self) -> None:
+        """Спарклайн в стиле диспетчера задач: новые замеры прижаты к правому краю,
+        нижняя граница шкалы 5%, чтобы 1-10% не выглядели ровной полкой."""
+        c = self.canvas
+        c.delete("all")
+        w, h = c.winfo_width(), int(c["height"])
+        hist = list(self.hist)
+        if w < 12 or len(hist) < 2:
+            return
+        scale = max(2.0, min(100.0, max(hist) * 1.3))
+        step = w / (self.hist.maxlen - 1)
+        x0 = w - (len(hist) - 1) * step
+        pts: list[float] = []
+        for i, v in enumerate(hist):
+            pts += [x0 + i * step, h - 2 - min(h - 4, v / scale * (h - 4))]
+        line = list(pts)
+        for frac in (0.25, 0.5, 0.75):  # сетка, чтобы пустой график читался
+            y = 2 + frac * (h - 4)
+            c.create_line(0, y, w, y, fill=_blend(self.p["border"], self.p["card"], 0.6))
+        pts += [w, h, x0, h]
+        c.create_polygon(*pts, fill=_blend(self.p["accent"], self.p["card"], 0.28), outline="")
+        c.create_line(*line, fill=self.p["accent"], width=2, smooth=True)
 
 
 class App(ctk.CTk):
@@ -223,14 +315,8 @@ class App(ctk.CTk):
                                          text_color=p["muted"])
         self.status_label.pack(anchor="w", pady=(10, 0))
 
-        mon = self._card(box)
-        mon.pack(fill="x", pady=6)
-        ctk.CTkLabel(mon, text="Нагрузка игры", font=ctk.CTkFont(size=13, weight="bold"),
-                     text_color=p["text"]).pack(anchor="w", padx=16, pady=(12, 2))
-        self.game_usage = ctk.CTkLabel(mon, text=monitor.describe({"procs": 0}),
-                                       font=ctk.CTkFont(size=12), text_color=p["muted"])
-        self.game_usage.pack(anchor="w", padx=16, pady=(0, 12))
-        self._monitor(self.game_usage, core.game_pid)
+        self.game_meter = Meter(box, p, "Нагрузка игры", core.game_pid)
+        self.game_meter.pack(fill="x", pady=6)
 
     def _refresh_home(self) -> None:
         if not hasattr(self, "play_btn"):
@@ -567,10 +653,8 @@ class App(ctk.CTk):
                       hover_color=p["border"], text_color=p["danger"],
                       command=lambda: self._delete_server(srv)).pack(side="right", padx=(6, 0))
 
-        self.srv_usage = ctk.CTkLabel(c, text=monitor.describe({"procs": 0}),
-                                      font=ctk.CTkFont(size=12), text_color=p["muted"])
-        self.srv_usage.pack(anchor="w", padx=24, pady=(0, 6))
-        self._monitor(self.srv_usage, lambda s=srv: servers.pid(s))
+        self.srv_meter = Meter(c, p, "Нагрузка сервера", lambda s=srv: servers.pid(s))
+        self.srv_meter.pack(fill="x", padx=20, pady=(0, 6))
 
         self.srv_console = ctk.CTkTextbox(c, corner_radius=12, fg_color="#0c0c14",
                                           border_color=p["border"], border_width=1,
@@ -647,18 +731,6 @@ class App(ctk.CTk):
                 self._refresh_server_status(srv)
 
         self.after(0, push)
-
-    def _monitor(self, label, pid_getter) -> None:
-        """Обновляет строку CPU/RAM, пока виджет жив (перестройка страницы её гасит)."""
-        def tick() -> None:
-            if not label.winfo_exists():
-                return
-            stats = monitor.stats([pid_getter()])
-            label.configure(text=monitor.describe(stats),
-                            text_color=self.p["ok"] if stats["procs"] else self.p["muted"])
-            self.after(2000, tick)
-
-        tick()
 
     def _refresh_server_status(self, srv: dict) -> None:
         if getattr(self, "server_view", None) is srv and hasattr(self, "srv_status"):
