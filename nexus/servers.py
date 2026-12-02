@@ -182,3 +182,14 @@ def write_properties(server: dict, updates: dict) -> None:
         out.append(line)
     out.extend(f"{k}={v}" for k, v in updates.items() if k not in seen)
     p.write_text("\n".join(out) + "\n", encoding="utf-8")
+
+def mod_configs(server: dict) -> list[Path]:
+    # ponytail: only TOML and JSON; most mods use one of these
+    d = server_dir(server)
+    out: list[Path] = []
+    for sub in ('mods', 'config'):
+        base = d / sub
+        if base.is_dir():
+            out.extend(base.rglob('*.toml'))
+            out.extend(base.rglob('*.json'))
+    return out

@@ -149,6 +149,7 @@ class App(ctk.CTk):
         self._build()
         self._flush_logs()
         threading.Thread(target=self._load_versions, daemon=True).start()
+        self.after(2000, self._poll_game_state)
 
     # --- infra -------------------------------------------------------------
 
@@ -203,6 +204,17 @@ class App(ctk.CTk):
 
     def save(self) -> None:
         paths.save_config(self.cfg)
+
+    def _poll_game_state(self) -> None:
+        pid = core.game_pid()
+        was_running = hasattr(self, "_game_was_running") and self._game_was_running
+        self._game_was_running = pid is not None
+        # update button only if state changed, or we're on home page
+        if self.page == "home" and (pid is not None or was_running):
+            self._update_play_btn()
+        if hasattr(self, "game_meter") and pid is not None:
+            pass  # Meter reads core.game_pid() in its own tick already
+        self.after(2000, self._poll_game_state)
 
     def _on_close(self) -> None:
         self.save()
@@ -324,6 +336,7 @@ class App(ctk.CTk):
     def _refresh_home(self) -> None:
         if not hasattr(self, "play_btn"):
             return
+        self._update_play_btn()
         self.nick_entry.delete(0, "end")
         self.nick_entry.insert(0, self.cfg["nickname"])
         names = [pr["name"] for pr in self.cfg["profiles"]]
@@ -362,11 +375,14 @@ class App(ctk.CTk):
         if not prof:
             messagebox.showinfo("Нет сборки", "Создайте сборку во вкладке «Сборки».")
             return
+        pid = core.game_pid()
+        if pid is not None:
+            core.stop_game()
+            self._refresh_home()
+            self.status_label.configure(text="Игра остановлена", text_color=self.p["ok"])
+            return
         if not nick or len(nick) > 16:
             messagebox.showwarning("Ник", "Ник должен быть от 1 до 16 символов.")
-            return
-        if core.running():
-            messagebox.showinfo("Запущено", "Игра уже запущена.")
             return
         self.cfg["nickname"] = nick
         self.cfg["selected_profile"] = prof["id"]
@@ -374,6 +390,16 @@ class App(ctk.CTk):
         self.play_btn.configure(state="disabled", text="Запуск…")
         self.status_label.configure(text="Подготовка…")
         threading.Thread(target=self._play_worker, args=(dict(prof), nick), daemon=True).start()
+
+    def _update_play_btn(self) -> None:
+        pid = core.game_pid()
+        p = self.p
+        if pid is not None:
+            self.play_btn.configure(text="Закрыть", fg_color=p["danger"], hover_color=p["danger"],
+                                    text_color="#14121f", state="normal")
+        else:
+            self.play_btn.configure(text="Играть", fg_color=p["accent"], hover_color=p["accent_hover"],
+                                    text_color="#14121f", state="normal")
 
     def _play_worker(self, prof: dict, nick: str) -> None:
         try:
@@ -393,12 +419,12 @@ class App(ctk.CTk):
             self.after(0, lambda m=str(exc): self._play_failed(m))
 
     def _play_failed(self, msg: str) -> None:
-        self.play_btn.configure(state="normal", text="Играть")
+        self._update_play_btn()
         self.status_label.configure(text="Ошибка — см. вкладку «Логи»", text_color=self.p["danger"])
         messagebox.showerror("Ошибка запуска", msg)
 
     def _after_launch(self) -> None:
-        self.play_btn.configure(state="normal", text="Играть")
+        self._update_play_btn()
         self.status_label.configure(text="Игра запущена", text_color=self.p["ok"])
         behaviour = self.cfg["on_launch"]
         if behaviour == "hide":
@@ -692,43 +718,123 @@ class App(ctk.CTk):
                       hover_color=p["border"], command=lambda: self._send_command(srv)).pack(side="left")
 
         props_card = self._card(c)
-        props_card.pack(fill="x", padx=20, pady=(0, 16))
+        props_card.pack(fill="x", padx=20, pady=(0, 8))
         props = servers.read_properties(srv)
-        row = ctk.CTkFrame(props_card, fg_color="transparent")
-        row.pack(fill="x", padx=16, pady=14)
+        grid = ctk.CTkFrame(props_card, fg_color="transparent")
+        grid.pack(fill="x", padx=16, pady=14)
         for i in range(4):
-            row.grid_columnconfigure(i, weight=1)
+            grid.grid_columnconfigure(i, weight=1)
 
-        ctk.CTkLabel(row, text="MOTD", font=ctk.CTkFont(size=12), text_color=p["muted"]).grid(
-            row=0, column=0, sticky="w", padx=(0, 8))
-        self.p_motd = ctk.CTkEntry(row, height=34, fg_color=p["panel"], border_color=p["border"])
-        self.p_motd.insert(0, props.get("motd", srv["name"]))
-        self.p_motd.grid(row=1, column=0, sticky="ew", padx=(0, 8))
+        def _label(r, c, text):
+            ctk.CTkLabel(grid, text=text, font=ctk.CTkFont(size=12), text_color=p["muted"]).grid(
+                row=r, column=c, sticky="w", padx=(0, 8) if c == 0 else 8)
 
-        ctk.CTkLabel(row, text="Порт", font=ctk.CTkFont(size=12), text_color=p["muted"]).grid(
-            row=0, column=1, sticky="w", padx=8)
-        self.p_port = ctk.CTkEntry(row, height=34, fg_color=p["panel"], border_color=p["border"])
-        self.p_port.insert(0, props.get("server-port", str(srv.get("port", 25565))))
-        self.p_port.grid(row=1, column=1, sticky="ew", padx=8)
+        def _entry(r, c, default):
+            e = ctk.CTkEntry(grid, height=32, fg_color=p["panel"], border_color=p["border"])
+            e.insert(0, default)
+            e.grid(row=r, column=c, sticky="ew", padx=8)
+            return e
 
-        ctk.CTkLabel(row, text="Сложность", font=ctk.CTkFont(size=12), text_color=p["muted"]).grid(
-            row=0, column=2, sticky="w", padx=8)
-        self.p_diff = ctk.CTkOptionMenu(row, height=34, values=DIFFICULTIES, fg_color=p["panel"],
+        _label(0, 0, "MOTD")
+        self.p_motd = _entry(1, 0, props.get("motd", srv["name"]))
+        _label(0, 1, "Порт")
+        self.p_port = _entry(1, 1, props.get("server-port", str(srv.get("port", 25565))))
+        _label(0, 2, "Сложность")
+        self.p_diff = ctk.CTkOptionMenu(grid, height=32, values=DIFFICULTIES, fg_color=p["panel"],
                                         button_color=p["border"], dropdown_fg_color=p["panel"],
                                         dynamic_resizing=False)
         self.p_diff.set(props.get("difficulty", "normal"))
         self.p_diff.grid(row=1, column=2, sticky="ew", padx=8)
-
-        ctk.CTkLabel(row, text="Online mode", font=ctk.CTkFont(size=12), text_color=p["muted"]).grid(
-            row=0, column=3, sticky="w", padx=(8, 0))
-        self.p_online = ctk.CTkOptionMenu(row, height=34, values=["true", "false"],
+        _label(0, 3, "Онлайн")
+        self.p_online = ctk.CTkOptionMenu(grid, height=32, values=["true", "false"],
                                           fg_color=p["panel"], button_color=p["border"],
                                           dropdown_fg_color=p["panel"], dynamic_resizing=False)
         self.p_online.set(props.get("online-mode", "true"))
-        self.p_online.grid(row=1, column=3, sticky="ew", padx=(8, 0))
-        ctk.CTkButton(row, text="Сохранить настройки", height=34, fg_color=p["panel"],
+        self.p_online.grid(row=1, column=3, sticky="ew", padx=8)
+
+        _label(2, 0, "Макс. игроков")
+        self.p_maxplayers = _entry(3, 0, props.get("max-players", "20"))
+        _label(2, 1, "Дальность обзора")
+        self.p_viewdist = _entry(3, 1, props.get("view-distance", "10"))
+        _label(2, 2, "Защита спавна")
+        self.p_spawnprot = _entry(3, 2, props.get("spawn-protection", "16"))
+        _label(2, 3, "Вайтлист")
+        self.p_whitelist = ctk.CTkOptionMenu(grid, height=32, values=["true", "false"],
+                                             fg_color=p["panel"], button_color=p["border"],
+                                             dropdown_fg_color=p["panel"], dynamic_resizing=False)
+        self.p_whitelist.set(props.get("white-list", "false"))
+        self.p_whitelist.grid(row=3, column=3, sticky="ew", padx=8)
+
+        _label(4, 0, "Макс. высота")
+        self.p_maxbuild = _entry(5, 0, props.get("max-build-height", "256"))
+        _label(4, 1, "Автесейв (мс)")
+        self.p_autosave = _entry(5, 1, props.get("auto-save-interval", "60000"))
+        _label(4, 2, "Редукция урона")
+        self.p_reduced = ctk.CTkOptionMenu(grid, height=32, values=["true", "false"],
+                                           fg_color=p["panel"], button_color=p["border"],
+                                           dropdown_fg_color=p["panel"], dynamic_resizing=False)
+        self.p_reduced.set(props.get("reduce-damage", "true"))
+        self.p_reduced.grid(row=5, column=2, sticky="ew", padx=8)
+
+        ctk.CTkButton(grid, text="Сохранить", height=32, fg_color=p["panel"],
                       hover_color=p["border"], command=lambda: self._save_props(srv)).grid(
-            row=2, column=0, columnspan=4, sticky="ew", pady=(10, 0))
+            row=6, column=0, columnspan=4, sticky="ew", pady=(10, 0))
+
+        # Mod config editor (non-vanilla cores only)
+        if srv.get("core", "vanilla") != "vanilla":
+            mod_card = self._card(c)
+            mod_card.pack(fill="x", padx=20, pady=(0, 16))
+            hdr = ctk.CTkFrame(mod_card, fg_color="transparent")
+            hdr.pack(fill="x", padx=16, pady=(12, 4))
+            ctk.CTkLabel(hdr, text="Конфиги модов", font=ctk.CTkFont(size=13, weight="bold"),
+                         text_color=p["text"]).pack(side="left")
+            ctk.CTkLabel(hdr, text="(TOML / JSON)", font=ctk.CTkFont(size=11),
+                         text_color=p["muted"]).pack(side="left", padx=6)
+            mod_files = servers.mod_configs(srv)
+            cfg_frame = ctk.CTkFrame(mod_card, fg_color="transparent")
+            cfg_frame.pack(fill="x", padx=16, pady=(0, 10))
+            if mod_files:
+                rel_names = [str(f.relative_to(servers.server_dir(srv))) for f in mod_files]
+                self.mod_file_menu = ctk.CTkOptionMenu(
+                    cfg_frame, height=32, values=rel_names,
+                    fg_color=p["panel"], button_color=p["border"],
+                    dropdown_fg_color=p["panel"], dynamic_resizing=False,
+                    command=lambda name: self._load_mod_config(srv, name))
+                self.mod_file_menu.pack(side="left", fill="x", expand=True, pady=(0, 6))
+                self.mod_editor = ctk.CTkTextbox(cfg_frame, height=120, fg_color="#0c0c14",
+                                                 border_color=p["border"], border_width=1,
+                                                 font=ctk.CTkFont(family="Consolas", size=11),
+                                                 text_color=p["text"], wrap="none")
+                self.mod_editor.pack(fill="both", expand=True, pady=(4, 0))
+                self.mod_files_map = {n: f for n, f in zip(rel_names, mod_files)}
+                self._load_mod_config(srv, rel_names[0])
+
+                def _save_mod_cfg(_=None):
+                    key = self.mod_file_menu.get()
+                    f = self.mod_files_map.get(key)
+                    if f:
+                        f.write_text(self.mod_editor.get("1.0", "end-1c"), encoding="utf-8")
+                        core.log(f"конфиг модов сохранён: {key}")
+                ctk.CTkButton(cfg_frame, text="Сохранить конфиг", height=28, fg_color=p["panel"],
+                              hover_color=p["border"], command=_save_mod_cfg).pack(
+                    side="right", pady=(4, 0), padx=(6, 0))
+            else:
+                ctk.CTkLabel(mod_card, text="Конфиги модов появятся после первого запуска сервера",
+                             text_color=p["muted"], font=ctk.CTkFont(size=12)).pack(
+                    anchor="w", padx=16, pady=8)
+
+    def _load_mod_config(self, srv: dict, name: str) -> None:
+        f = self.mod_files_map.get(name)
+        if not f:
+            return
+        self.mod_file_menu.set(name)
+        try:
+            text = f.read_text(encoding="utf-8", errors="replace")
+        except Exception:
+            text = "(ошибка чтения файла)"
+        self.mod_editor.configure(state="normal")
+        self.mod_editor.delete("1.0", "end")
+        self.mod_editor.insert("end", text)
 
     def _render_console(self, srv: dict) -> None:
         self.srv_console.configure(state="normal")
@@ -796,6 +902,13 @@ class App(ctk.CTk):
             "server-port": port if port.isdigit() else "25565",
             "difficulty": self.p_diff.get(),
             "online-mode": self.p_online.get(),
+            "max-players": self.p_maxplayers.get().strip() or "20",
+            "view-distance": self.p_viewdist.get().strip() or "10",
+            "spawn-protection": self.p_spawnprot.get().strip() or "16",
+            "white-list": self.p_whitelist.get(),
+            "max-build-height": self.p_maxbuild.get().strip() or "256",
+            "auto-save-interval": self.p_autosave.get().strip() or "60000",
+            "reduce-damage": self.p_reduced.get(),
         })
         srv["port"] = int(port) if port.isdigit() else 25565
         self.save()

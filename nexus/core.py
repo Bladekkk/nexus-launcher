@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+
 import hashlib
+import psutil
 import re
 import shutil
 import subprocess
@@ -281,6 +283,21 @@ def running() -> bool:
     return _process is not None and _process.poll() is None
 
 
+def find_running_game() -> int | None:
+    # ponytail: matches java + game dir prefix; a foreign JVM running the same MC install would be a false positive
+    try:
+        for proc in psutil.process_iter(["pid", "cmdline"]):
+            try:
+                cmd = " ".join(proc.info["cmdline"] or [])
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                continue
+            if "java" in cmd.lower() and "minecraft" in cmd.lower() and str(paths.GAME) in cmd:
+                return proc.pid
+    except Exception:
+        return None
+    return None
+
+
 def _offline_uuid(nick: str) -> str:
     h = bytearray(hashlib.md5(f"OfflinePlayer:{nick}".encode()).digest())
     h[6] = (h[6] & 0x0F) | 0x30
@@ -290,7 +307,7 @@ def _offline_uuid(nick: str) -> str:
 
 def launch(profile: dict, nick: str, min_ram: int, max_ram: int) -> None:
     global _process
-    if running():
+    if running() or find_running_game() is not None:
         raise RuntimeError("Игра уже запущена")
     max_ram = min(max_ram, ram_limit_mb())
     min_ram = min(min_ram, max_ram)
@@ -318,13 +335,32 @@ def launch(profile: dict, nick: str, min_ram: int, max_ram: int) -> None:
 
 
 def game_pid() -> int | None:
-    return _process.pid if running() else None
+    # ponytail: returns pid if we spawned it OR if we detect a foreign java process running this game dir
+    if running():
+        return _process.pid
+    return find_running_game()
+
 
 
 def _pipe(p: subprocess.Popen) -> None:
     for line in p.stdout:  # type: ignore[union-attr]
         log(line.rstrip(), "game")
     log(f"игра завершилась (код {p.wait()})", "game")
+
+
+def stop_game() -> None:
+    pid = game_pid()
+    if pid is None:
+        return
+    global _process
+    try:
+        if running():
+            _process.terminate()
+            _process = None
+        else:
+            psutil.Process(pid).terminate()
+    except Exception:
+        pass
 
 
 def open_folder(path: Path) -> None:
