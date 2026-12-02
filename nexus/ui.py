@@ -582,11 +582,8 @@ class App(ctk.CTk):
         self.server_view = None
         self._title(c, "Серверы")
 
-        scroll = ctk.CTkScrollableFrame(c, fg_color="transparent")
-        scroll.pack(fill="both", expand=True, padx=20, pady=(6, 16))
-
-        form = self._card(scroll)
-        form.pack(fill="x", pady=6)
+        form = self._card(c)
+        form.pack(fill="x", padx=20, pady=6)
         grid = ctk.CTkFrame(form, fg_color="transparent")
         grid.pack(fill="x", padx=16, pady=14)
         for i in range(3):
@@ -596,7 +593,7 @@ class App(ctk.CTk):
             ctk.CTkLabel(grid, text=t, font=ctk.CTkFont(size=12), text_color=p["muted"]).grid(
                 row=0, column=i, sticky="w", padx=(0, 8) if i == 0 else 8)
         self.srv_name = ctk.CTkEntry(grid, height=38, placeholder_text="Локальный сервер",
-                                     fg_color=p["panel"], border_color=p["border"])
+                                      fg_color=p["panel"], border_color=p["border"])
         self.srv_name.grid(row=1, column=0, sticky="ew", padx=(0, 8), pady=(2, 0))
         self.srv_core = ctk.CTkOptionMenu(grid, height=38, values=[CORE_LABELS[k] for k in servers.CORES],
                                           fg_color=p["panel"], button_color=p["border"],
@@ -608,24 +605,26 @@ class App(ctk.CTk):
 
         ram = ctk.CTkFrame(form, fg_color="transparent")
         ram.pack(fill="x", padx=16, pady=(0, 4))
-        self.srv_min = self._ram_slider(ram, "Мин. ОЗУ", 512, 2048, "min_ram")
-        self.srv_max = self._ram_slider(ram, "Макс. ОЗУ", 2048, core.ram_limit_mb(), "max_ram")
+        self.srv_min = self._ram_slider(ram, "Мин. ОУ", 512, 2048, "min_ram")
+        self.srv_max = self._ram_slider(ram, "Макс. ОУ", 2048, core.ram_limit_mb(), "max_ram")
         ctk.CTkButton(form, text="Создать сервер", height=38, font=ctk.CTkFont(size=14),
                       fg_color=p["accent"], hover_color=p["accent_hover"], text_color="#14121f",
                       command=self._create_server).pack(fill="x", padx=16, pady=(4, 14))
 
+        lst = ctk.CTkScrollableFrame(c, fg_color="transparent")
+        lst.pack(fill="both", expand=True, padx=20, pady=(6, 16))
         if not self.cfg.get("servers"):
-            ctk.CTkLabel(scroll, text="Серверов пока нет", text_color=p["muted"],
+            ctk.CTkLabel(lst, text="Серверов пока нет", text_color=p["muted"],
                          font=ctk.CTkFont(size=13)).pack(anchor="w", pady=10)
         for srv in self.cfg.get("servers", []):
-            row = self._card(scroll)
+            row = self._card(lst)
             row.pack(fill="x", pady=4)
             ctk.CTkLabel(row, text=srv["name"], font=ctk.CTkFont(size=14, weight="bold"),
                          text_color=p["text"]).pack(side="left", padx=16, pady=12)
             state = "● работает" if servers.is_running(srv) else ""
             ctk.CTkLabel(row, text=f"{CORE_LABELS.get(srv['core'], srv['core'])} · {srv['version']} {state}",
-                         font=ctk.CTkFont(size=12),
-                         text_color=p["ok"] if state else p["muted"]).pack(side="left", padx=4)
+                          font=ctk.CTkFont(size=12),
+                          text_color=p["ok"] if state else p["muted"]).pack(side="left", padx=4)
             ctk.CTkButton(row, text="Панель", width=100, height=30, fg_color=p["panel"],
                           hover_color=p["border"],
                           command=lambda s=srv: self._open_server(s)).pack(side="right", padx=12)
@@ -677,7 +676,10 @@ class App(ctk.CTk):
         self.server_view = srv
         self._title(c, srv["name"])
 
-        bar = ctk.CTkFrame(c, fg_color="transparent")
+        scroll = ctk.CTkScrollableFrame(c, fg_color="transparent")
+        scroll.pack(fill="both", expand=True)
+
+        bar = ctk.CTkFrame(scroll, fg_color="transparent")
         bar.pack(fill="x", padx=20, pady=(0, 6))
         ctk.CTkButton(bar, text="← Назад", width=90, height=32, fg_color=p["card"],
                       hover_color=p["border"], command=self._render_server_list).pack(side="left", padx=(0, 6))
@@ -699,17 +701,17 @@ class App(ctk.CTk):
                       hover_color=p["border"], text_color=p["danger"],
                       command=lambda: self._delete_server(srv)).pack(side="right", padx=(6, 0))
 
-        self.srv_meter = Meter(c, p, "Нагрузка сервера", lambda s=srv: servers.pid(s))
+        self.srv_meter = Meter(scroll, p, "Нагрузка сервера", lambda s=srv: servers.pid(s))
         self.srv_meter.pack(fill="x", padx=20, pady=(0, 6))
 
-        self.srv_console = ctk.CTkTextbox(c, corner_radius=12, fg_color="#0c0c14",
+        self.srv_console = ctk.CTkTextbox(scroll, corner_radius=12, fg_color="#0c0c14",
                                           border_color=p["border"], border_width=1,
                                           font=ctk.CTkFont(family="Consolas", size=12),
                                           text_color=p["muted"], state="disabled", wrap="word")
         self.srv_console.pack(fill="both", expand=True, padx=20, pady=(0, 6))
         self._render_console(srv)
 
-        cmd_row = ctk.CTkFrame(c, fg_color="transparent")
+        cmd_row = ctk.CTkFrame(scroll, fg_color="transparent")
         cmd_row.pack(fill="x", padx=20, pady=(0, 6))
         self.srv_cmd = ctk.CTkEntry(cmd_row, height=34, placeholder_text="команда для консоли, напр. list",
                                     fg_color=p["panel"], border_color=p["border"])
@@ -718,7 +720,7 @@ class App(ctk.CTk):
         ctk.CTkButton(cmd_row, text="Отправить", width=110, height=34, fg_color=p["card"],
                       hover_color=p["border"], command=lambda: self._send_command(srv)).pack(side="left")
 
-        props_card = self._card(c)
+        props_card = self._card(scroll)
         props_card.pack(fill="x", padx=20, pady=(0, 8))
         props = servers.read_properties(srv)
         grid = ctk.CTkFrame(props_card, fg_color="transparent")
@@ -785,7 +787,7 @@ class App(ctk.CTk):
 
         # Mod config editor (non-vanilla cores only)
         if srv.get("core", "vanilla") != "vanilla":
-            mod_card = self._card(c)
+            mod_card = self._card(scroll)
             mod_card.pack(fill="x", padx=20, pady=(0, 16))
             hdr = ctk.CTkFrame(mod_card, fg_color="transparent")
             hdr.pack(fill="x", padx=16, pady=(12, 4))
