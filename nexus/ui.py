@@ -748,7 +748,7 @@ class App(ctk.CTk):
                                         dynamic_resizing=False)
         self.p_diff.set(props.get("difficulty", "normal"))
         self.p_diff.grid(row=1, column=2, sticky="ew", padx=8)
-        _label(0, 3, "Онлайн")
+        _label(0, 3, "Online mode")
         self.p_online = ctk.CTkOptionMenu(grid, height=32, values=["true", "false"],
                                           fg_color=p["panel"], button_color=p["border"],
                                           dropdown_fg_color=p["panel"], dynamic_resizing=False)
@@ -757,13 +757,13 @@ class App(ctk.CTk):
 
         _label(2, 0, "Макс. игроков")
         self.p_maxplayers = _entry(3, 0, props.get("max-players", "20"))
-        _label(2, 1, "Дальность обзора")
+        _label(2, 1, "Радиус обзора (чанк)")
         self.p_viewdist = _entry(3, 1, props.get("view-distance", "10"))
-        _label(4, 1, "Дальность симуляции")
+        _label(4, 1, "Радиус симуляции (чанк)")
         self.p_simdist = _entry(5, 1, props.get("simulation-distance", "10"))
-        _label(2, 2, "Защита спавна")
+        _label(2, 2, "Радиус защиты спавна")
         self.p_spawnprot = _entry(3, 2, props.get("spawn-protection", "16"))
-        _label(2, 3, "Вайтлист")
+        _label(2, 3, "Белый список")
         self.p_whitelist = ctk.CTkOptionMenu(grid, height=32, values=["true", "false"],
                                              fg_color=p["panel"], button_color=p["border"],
                                              dropdown_fg_color=p["panel"], dynamic_resizing=False)
@@ -772,14 +772,14 @@ class App(ctk.CTk):
 
         _label(4, 0, "Макс. высота")
         self.p_maxbuild = _entry(5, 0, props.get("max-build-height", "256"))
-        _label(6, 1, "Автесейв (мс)")
-        self.p_autosave = _entry(7, 1, props.get("auto-save-interval", "60000"))
-        _label(6, 2, "Редукция урона")
+        _label(4, 2, "Автосохранение (мс)")
+        self.p_autosave = _entry(5, 2, props.get("auto-save-interval", "60000"))
+        _label(4, 3, "Редукция урона")
         self.p_reduced = ctk.CTkOptionMenu(grid, height=32, values=["true", "false"],
                                            fg_color=p["panel"], button_color=p["border"],
                                            dropdown_fg_color=p["panel"], dynamic_resizing=False)
         self.p_reduced.set(props.get("reduce-damage", "true"))
-        self.p_reduced.grid(row=7, column=2, sticky="ew", padx=8)
+        self.p_reduced.grid(row=5, column=3, sticky="ew", padx=8)
 
         ctk.CTkButton(grid, text="Сохранить", height=32, fg_color=p["panel"],
                       hover_color=p["border"], command=lambda: self._save_props(srv)).grid(

@@ -7,3 +7,4 @@ _patch*.py
 _probe.py
 shot.py
 make_icon.py
+.idea/
