@@ -215,6 +215,9 @@ class App(ctk.CTk):
             self._update_play_btn()
         if hasattr(self, "game_meter") and pid is not None:
             pass  # Meter reads core.game_pid() in its own tick already
+        srv = getattr(self, "server_view", None)
+        if srv and hasattr(self, "srv_power_btn"):
+            self._refresh_server_status(srv)
         self.after(2000, self._poll_game_state)
 
     def _on_close(self) -> None:
@@ -686,15 +689,13 @@ class App(ctk.CTk):
                       hover_color=p["border"], command=self._render_server_list).pack(side="left", padx=(0, 6))
         self.srv_status = ctk.CTkLabel(bar, text="", font=ctk.CTkFont(size=12), text_color=p["muted"])
         self.srv_status.pack(side="left", padx=8)
-        self.srv_start_btn = ctk.CTkButton(bar, text="Запуск", width=100, height=32,
+        self.srv_power_btn = ctk.CTkButton(bar, text="Запуск", width=110, height=32,
                                            fg_color=p["accent"], hover_color=p["accent_hover"],
-                                           text_color="#14121f", command=lambda: self._start_server(srv))
-        self.srv_start_btn.pack(side="right", padx=(6, 0))
-        self.srv_stop_btn = ctk.CTkButton(bar, text="Стоп", width=90, height=32,
-                                          fg_color=p["card"], hover_color=p["border"],
-                                          text_color=p["danger"],
-                                          command=lambda: servers.stop(srv))
-        self.srv_stop_btn.pack(side="right", padx=(6, 0))
+                                           text_color="#14121f", command=lambda: self._toggle_server(srv))
+        self.srv_power_btn.pack(side="right", padx=(6, 0))
+        self.srv_restart_btn = ctk.CTkButton(bar, text="Рестарт", width=90, height=32,
+                                             fg_color=p["card"], hover_color=p["border"],
+                                             command=lambda: self._restart_server(srv))
         ctk.CTkButton(bar, text="Папка", width=80, height=32, fg_color=p["card"],
                       hover_color=p["border"],
                       command=lambda: core.open_folder(servers.server_dir(srv))).pack(side="right", padx=(6, 0))
@@ -910,16 +911,54 @@ class App(ctk.CTk):
             alive = servers.is_running(srv)
             self.srv_status.configure(text="работает" if alive else "остановлен",
                                       text_color=self.p["ok"] if alive else self.p["muted"])
+            p = self.p
+            if hasattr(self, "srv_power_btn"):
+                self.srv_power_btn.configure(
+                    text="Стоп" if alive else "Запуск",
+                    fg_color=p["card"] if alive else p["accent"],
+                    hover_color=p["border"] if alive else p["accent_hover"],
+                    text_color=p["danger"] if alive else "#14121f")
+            if hasattr(self, "srv_restart_btn"):
+                shown = bool(self.srv_restart_btn.winfo_ismapped())
+                if alive and not shown:
+                    self.srv_restart_btn.pack(side="right", padx=(6, 0))
+                elif not alive and shown:
+                    self.srv_restart_btn.pack_forget()
+
+    def _toggle_server(self, srv: dict) -> None:
+        if servers.is_running(srv):
+            servers.stop(srv)
+            self.srv_status.configure(text="останавливается…", text_color=self.p["muted"])
+        else:
+            self._start_server(srv)
+
+    def _restart_server(self, srv: dict) -> None:
+        if not servers.is_running(srv):
+            return
+        self.srv_status.configure(text="перезапуск…", text_color=self.p["muted"])
+
+        def work() -> None:
+            servers.stop(srv)
+            for _ in range(120):
+                if not servers.is_running(srv):
+                    break
+                time.sleep(0.5)
+            else:
+                servers.kill(srv)
+                time.sleep(1)
+            self.after(0, lambda: self._start_server(srv))
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _start_server(self, srv: dict) -> None:
         if servers.is_running(srv):
             return
-        self.srv_start_btn.configure(state="disabled", text="Запуск…")
+        self.srv_power_btn.configure(state="disabled", text="Запуск…")
 
         def work() -> None:
             try:
                 servers.start(srv, lambda line, s=srv: self._append_console(s, line))
-                self.after(0, lambda: (self.srv_start_btn.configure(state="normal", text="Запуск"),
+                self.after(0, lambda: (self.srv_power_btn.configure(state="normal"),
                                        self._refresh_server_status(srv)))
             except Exception as exc:
                 self.after(0, lambda m=str(exc): self._server_failed(m))
@@ -928,8 +967,10 @@ class App(ctk.CTk):
 
     def _server_failed(self, msg: str) -> None:
         core.log(f"сервер: {msg}")
-        if hasattr(self, "srv_start_btn"):
-            self.srv_start_btn.configure(state="normal", text="Запуск")
+        if hasattr(self, "srv_power_btn"):
+            self.srv_power_btn.configure(state="normal")
+        if getattr(self, "server_view", None):
+            self._refresh_server_status(self.server_view)
         messagebox.showerror("Ошибка сервера", msg)
 
     def _send_command(self, srv: dict) -> None:

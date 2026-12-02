@@ -150,6 +150,12 @@ def stop(server: dict) -> None:
         p.terminate()
 
 
+def kill(server: dict) -> None:
+    p = _procs.get(server["id"])
+    if p and p.poll() is None:
+        p.terminate()
+
+
 def remove(server: dict) -> None:
     stop(server)
     shutil.rmtree(server_dir(server), ignore_errors=True)
