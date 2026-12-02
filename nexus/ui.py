@@ -776,7 +776,7 @@ class App(ctk.CTk):
                                             button_color=p["border"], dropdown_fg_color=p["panel"],
                                             dynamic_resizing=False)
         self.p_gamemode.set(props.get("gamemode", "survival"))
-        self.p_gamemode.grid(row=5, column=0, sticky="ew", padx=(0, 8))
+        self.p_gamemode.grid(row=5, column=0, sticky="ew", padx=8)
         _label(4, 2, "Автосохранение (тики)")
         self.p_autosave = _entry(5, 2, props.get("auto-save-interval", "6000"))
         _label(4, 3, "PvP")
@@ -803,31 +803,69 @@ class App(ctk.CTk):
             mod_files = servers.mod_configs(srv)
             cfg_frame = ctk.CTkFrame(mod_card, fg_color="transparent")
             cfg_frame.pack(fill="x", padx=16, pady=(0, 10))
+
             if mod_files:
                 rel_names = [str(f.relative_to(servers.server_dir(srv))) for f in mod_files]
+
+                # Выбор конфига сверху
                 self.mod_file_menu = ctk.CTkOptionMenu(
-                    cfg_frame, height=32, values=rel_names,
-                    fg_color=p["panel"], button_color=p["border"],
-                    dropdown_fg_color=p["panel"], dynamic_resizing=False,
-                    command=lambda name: self._load_mod_config(srv, name))
-                self.mod_file_menu.pack(side="left", fill="x", expand=True, pady=(0, 6))
-                self.mod_editor = ctk.CTkTextbox(cfg_frame, height=120, fg_color="#0c0c14",
-                                                 border_color=p["border"], border_width=1,
-                                                 font=ctk.CTkFont(family="Consolas", size=11),
-                                                 text_color=p["text"], wrap="none")
-                self.mod_editor.pack(fill="both", expand=True, pady=(4, 0))
-                self.mod_files_map = {n: f for n, f in zip(rel_names, mod_files)}
+                    cfg_frame,
+                    height=36,
+                    values=rel_names,
+                    fg_color=p["panel"],
+                    button_color=p["border"],
+                    dropdown_fg_color=p["panel"],
+                    dynamic_resizing=False,
+                    command=lambda name: self._load_mod_config(srv, name)
+                )
+                self.mod_file_menu.pack(
+                    fill="x",
+                    pady=(0, 8)
+                )
+
+                # Редактор снизу, на всю ширину и высоту
+                self.mod_editor = ctk.CTkTextbox(
+                    cfg_frame,
+                    height=240,
+                    fg_color="#0c0c14",
+                    border_color=p["border"],
+                    border_width=1,
+                    font=ctk.CTkFont(family="Consolas", size=15),
+                    text_color=p["text"],
+                    wrap="none"
+                )
+                self.mod_editor.pack(
+                    fill="both",
+                    expand=True,
+                    pady=(0, 8)
+                )
+
+                self.mod_files_map = {
+                    n: f for n, f in zip(rel_names, mod_files)
+                }
+
                 self._load_mod_config(srv, rel_names[0])
 
+                # Кнопка сохранения внизу
                 def _save_mod_cfg(_=None):
                     key = self.mod_file_menu.get()
                     f = self.mod_files_map.get(key)
                     if f:
-                        f.write_text(self.mod_editor.get("1.0", "end-1c"), encoding="utf-8")
+                        f.write_text(
+                            self.mod_editor.get("1.0", "end-1c"),
+                            encoding="utf-8"
+                        )
                         core.log(f"конфиг модов сохранён: {key}")
-                ctk.CTkButton(cfg_frame, text="Сохранить конфиг", height=28, fg_color=p["panel"],
-                              hover_color=p["border"], command=_save_mod_cfg).pack(
-                    side="right", pady=(4, 0), padx=(6, 0))
+
+                ctk.CTkButton(
+                    cfg_frame,
+                    text="Сохранить конфиг",
+                    height=32,
+                    fg_color=p["panel"],
+                    hover_color=p["border"],
+                    command=_save_mod_cfg
+                ).pack(fill="x")
+
             else:
                 ctk.CTkLabel(mod_card, text="Конфиги модов появятся после первого запуска сервера",
                              text_color=p["muted"], font=ctk.CTkFont(size=12)).pack(
