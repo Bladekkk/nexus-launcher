@@ -676,7 +676,10 @@ class App(ctk.CTk):
         self.server_view = srv
         self._title(c, srv["name"])
 
-        bar = ctk.CTkFrame(c, fg_color="transparent")
+        scroll = ctk.CTkScrollableFrame(c, fg_color="transparent")
+        scroll.pack(fill="both", expand=True)
+
+        bar = ctk.CTkFrame(scroll, fg_color="transparent")
         bar.pack(fill="x", padx=20, pady=(0, 6))
         ctk.CTkButton(bar, text="← Назад", width=90, height=32, fg_color=p["card"],
                       hover_color=p["border"], command=self._render_server_list).pack(side="left", padx=(0, 6))
@@ -698,7 +701,7 @@ class App(ctk.CTk):
                       hover_color=p["border"], text_color=p["danger"],
                       command=lambda: self._delete_server(srv)).pack(side="right", padx=(6, 0))
 
-        self.srv_meter = Meter(c, p, "Нагрузка сервера", lambda s=srv: servers.pid(s))
+        self.srv_meter = Meter(scroll, p, "Нагрузка сервера", lambda s=srv: servers.pid(s))
         self.srv_meter.pack(fill="x", padx=20, pady=(0, 6))
 
         self.srv_console = ctk.CTkTextbox(c, corner_radius=12, fg_color="#0c0c14",
@@ -708,7 +711,7 @@ class App(ctk.CTk):
         self.srv_console.pack(fill="both", expand=True, padx=20, pady=(0, 6))
         self._render_console(srv)
 
-        cmd_row = ctk.CTkFrame(c, fg_color="transparent")
+        cmd_row = ctk.CTkFrame(scroll, fg_color="transparent")
         cmd_row.pack(fill="x", padx=20, pady=(0, 6))
         self.srv_cmd = ctk.CTkEntry(cmd_row, height=34, placeholder_text="команда для консоли, напр. list",
                                     fg_color=p["panel"], border_color=p["border"])
@@ -717,7 +720,7 @@ class App(ctk.CTk):
         ctk.CTkButton(cmd_row, text="Отправить", width=110, height=34, fg_color=p["card"],
                       hover_color=p["border"], command=lambda: self._send_command(srv)).pack(side="left")
 
-        props_card = self._card(c)
+        props_card = self._card(scroll)
         props_card.pack(fill="x", padx=20, pady=(0, 8))
         props = servers.read_properties(srv)
         grid = ctk.CTkFrame(props_card, fg_color="transparent")
@@ -756,6 +759,8 @@ class App(ctk.CTk):
         self.p_maxplayers = _entry(3, 0, props.get("max-players", "20"))
         _label(2, 1, "Дальность обзора")
         self.p_viewdist = _entry(3, 1, props.get("view-distance", "10"))
+        _label(4, 1, "Дальность симуляции")
+        self.p_simdist = _entry(5, 1, props.get("simulation-distance", "10"))
         _label(2, 2, "Защита спавна")
         self.p_spawnprot = _entry(3, 2, props.get("spawn-protection", "16"))
         _label(2, 3, "Вайтлист")
@@ -767,22 +772,22 @@ class App(ctk.CTk):
 
         _label(4, 0, "Макс. высота")
         self.p_maxbuild = _entry(5, 0, props.get("max-build-height", "256"))
-        _label(4, 1, "Автесейв (мс)")
-        self.p_autosave = _entry(5, 1, props.get("auto-save-interval", "60000"))
-        _label(4, 2, "Редукция урона")
+        _label(6, 1, "Автесейв (мс)")
+        self.p_autosave = _entry(7, 1, props.get("auto-save-interval", "60000"))
+        _label(6, 2, "Редукция урона")
         self.p_reduced = ctk.CTkOptionMenu(grid, height=32, values=["true", "false"],
                                            fg_color=p["panel"], button_color=p["border"],
                                            dropdown_fg_color=p["panel"], dynamic_resizing=False)
         self.p_reduced.set(props.get("reduce-damage", "true"))
-        self.p_reduced.grid(row=5, column=2, sticky="ew", padx=8)
+        self.p_reduced.grid(row=7, column=2, sticky="ew", padx=8)
 
         ctk.CTkButton(grid, text="Сохранить", height=32, fg_color=p["panel"],
                       hover_color=p["border"], command=lambda: self._save_props(srv)).grid(
-            row=6, column=0, columnspan=4, sticky="ew", pady=(10, 0))
+            row=8, column=0, columnspan=4, sticky="ew", pady=(10, 0))
 
         # Mod config editor (non-vanilla cores only)
         if srv.get("core", "vanilla") != "vanilla":
-            mod_card = self._card(c)
+            mod_card = self._card(scroll)
             mod_card.pack(fill="x", padx=20, pady=(0, 16))
             hdr = ctk.CTkFrame(mod_card, fg_color="transparent")
             hdr.pack(fill="x", padx=16, pady=(12, 4))
@@ -904,6 +909,7 @@ class App(ctk.CTk):
             "online-mode": self.p_online.get(),
             "max-players": self.p_maxplayers.get().strip() or "20",
             "view-distance": self.p_viewdist.get().strip() or "10",
+            "simulation-distance": self.p_simdist.get().strip() or "10",
             "spawn-protection": self.p_spawnprot.get().strip() or "16",
             "white-list": self.p_whitelist.get(),
             "max-build-height": self.p_maxbuild.get().strip() or "256",
