@@ -19,6 +19,7 @@ CORE_LABELS = {"vanilla": "Vanilla", "forge": "Forge", "neoforge": "NeoForge",
 BEHAVIOURS = {"Ничего не делать": "none", "Скрыть окно": "hide", "Закрыть лаунчер": "close"}
 BEHAVIOURS_REV = {v: k for k, v in BEHAVIOURS.items()}
 DIFFICULTIES = ["peaceful", "easy", "normal", "hard"]
+GAMEMODES = ["survival", "creative", "adventure", "spectator"]
 
 
 def _blend(fg: str, bg: str, k: float) -> str:
@@ -770,16 +771,20 @@ class App(ctk.CTk):
         self.p_whitelist.set(props.get("white-list", "false"))
         self.p_whitelist.grid(row=3, column=3, sticky="ew", padx=8)
 
-        _label(4, 0, "Макс. высота")
-        self.p_maxbuild = _entry(5, 0, props.get("max-build-height", "256"))
-        _label(4, 2, "Автосохранение (мс)")
-        self.p_autosave = _entry(5, 2, props.get("auto-save-interval", "60000"))
-        _label(4, 3, "Редукция урона")
-        self.p_reduced = ctk.CTkOptionMenu(grid, height=32, values=["true", "false"],
-                                           fg_color=p["panel"], button_color=p["border"],
-                                           dropdown_fg_color=p["panel"], dynamic_resizing=False)
-        self.p_reduced.set(props.get("reduce-damage", "true"))
-        self.p_reduced.grid(row=5, column=3, sticky="ew", padx=8)
+        _label(4, 0, "Режим игры")
+        self.p_gamemode = ctk.CTkOptionMenu(grid, height=32, values=GAMEMODES, fg_color=p["panel"],
+                                            button_color=p["border"], dropdown_fg_color=p["panel"],
+                                            dynamic_resizing=False)
+        self.p_gamemode.set(props.get("gamemode", "survival"))
+        self.p_gamemode.grid(row=5, column=0, sticky="ew", padx=(0, 8))
+        _label(4, 2, "Автосохранение (тики)")
+        self.p_autosave = _entry(5, 2, props.get("auto-save-interval", "6000"))
+        _label(4, 3, "PvP")
+        self.p_pvp = ctk.CTkOptionMenu(grid, height=32, values=["true", "false"],
+                                       fg_color=p["panel"], button_color=p["border"],
+                                       dropdown_fg_color=p["panel"], dynamic_resizing=False)
+        self.p_pvp.set(props.get("pvp", "true"))
+        self.p_pvp.grid(row=5, column=3, sticky="ew", padx=8)
 
         ctk.CTkButton(grid, text="Сохранить", height=32, fg_color=p["panel"],
                       hover_color=p["border"], command=lambda: self._save_props(srv)).grid(
@@ -912,9 +917,9 @@ class App(ctk.CTk):
             "simulation-distance": self.p_simdist.get().strip() or "10",
             "spawn-protection": self.p_spawnprot.get().strip() or "16",
             "white-list": self.p_whitelist.get(),
-            "max-build-height": self.p_maxbuild.get().strip() or "256",
-            "auto-save-interval": self.p_autosave.get().strip() or "60000",
-            "reduce-damage": self.p_reduced.get(),
+            "gamemode": self.p_gamemode.get(),
+            "auto-save-interval": self.p_autosave.get().strip() or "6000",
+            "pvp": self.p_pvp.get(),
         })
         srv["port"] = int(port) if port.isdigit() else 25565
         self.save()
