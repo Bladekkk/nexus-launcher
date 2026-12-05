@@ -8,7 +8,7 @@ import json
 import urllib.request
 
 REPO = "Bladekkk/nexus-launcher"
-APP_VERSION = ("v0.1.4")
+APP_VERSION = "v0.1.5"
 _API = f"https://api.github.com/repos/{REPO}/releases/latest"
 
 
