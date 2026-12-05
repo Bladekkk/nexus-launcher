@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import shutil
 import sys
 import threading
@@ -13,6 +14,11 @@ import customtkinter as ctk
 
 from . import core, monitor, paths, servers, theme, updater
 from .picker import VersionPicker
+
+try:
+    import launcher_tunnel as tunnel_manager
+except ImportError:  # aiortc may be unavailable on some installs
+    tunnel_manager = None  # type: ignore[assignment]
 
 FALLBACK_VERSIONS = ["26.3", "1.21.4", "1.21.1", "1.20.6", "1.20.1", "1.19.4", "1.18.2", "1.16.5", "1.12.2", "1.8.9"]
 CORE_LABELS = {"vanilla": "Vanilla", "forge": "Forge", "neoforge": "NeoForge",
@@ -159,6 +165,8 @@ class App(ctk.CTk):
         self.console_buffers: dict[str, deque[str]] = {}
         self.versions = FALLBACK_VERSIONS
         self._update_available: dict | None = None
+        self._tunnel_active: dict | None = None
+        self._tunnel_session: object | None = None
         self.page = "home"
 
         self.title("Nexus Launcher")
@@ -303,8 +311,8 @@ class App(ctk.CTk):
         ctk.CTkLabel(side, text="✦ NEXUS", font=ctk.CTkFont(size=20, weight="bold"),
                      text_color=p["accent"]).pack(pady=(24, 28), padx=20, anchor="w")
         self.nav_buttons = {}
-        for key, label in (("home", "Главная"), ("profiles", "Сборки"), ("logs", "Логи"),
-                           ("servers", "Серверы"), ("settings", "Настройки")):
+        for key, label in (("home", "Главная"), ("tunnel", "Туннель"), ("profiles", "Сборки"),
+                           ("logs", "Логи"), ("servers", "Серверы"), ("settings", "Настройки")):
             b = ctk.CTkButton(side, text=label, anchor="w", height=38, corner_radius=8,
                               fg_color=p["card"] if key == self.page else "transparent",
                               hover_color=p["card"],
@@ -339,7 +347,8 @@ class App(ctk.CTk):
         self._build_page()
 
     def _build_page(self) -> None:
-        builders = {"home": self._page_home, "profiles": self._page_profiles, "logs": self._page_logs,
+        builders = {"home": self._page_home, "tunnel": self._page_tunnel,
+                    "profiles": self._page_profiles, "logs": self._page_logs,
                     "servers": self._page_servers, "settings": self._page_settings}
         builders[self.page]()
         if self.page == "home":
@@ -363,6 +372,336 @@ class App(ctk.CTk):
         return next((pr for pr in self.cfg["profiles"] if pr["id"] == pid), None)
 
     # --- home --------------------------------------------------------------
+
+    # --- tunnel ------------------------------------------------------------
+
+    def _page_tunnel(self) -> None:
+        if tunnel_manager is None:
+            p, c = self.p, self.content
+            self._title(c, "Туннели")
+            ctk.CTkLabel(c, text="aiortc не установлен — туннель недоступен",
+                         font=ctk.CTkFont(size=14), text_color=p["muted"]).pack(padx=20, pady=20)
+            return
+        p, c = self.p, self.content
+        self._title(c, "Туннели")
+
+        head = ctk.CTkFrame(c, fg_color="transparent")
+        head.pack(fill="x", padx=20, pady=(0, 6))
+        ctk.CTkLabel(head, text="Подключения к чужим серверам и раздача своего — напрямую, без VPN.",
+                     font=ctk.CTkFont(size=12), text_color=p["muted"]).pack(side="left")
+        ctk.CTkButton(head, text="Добавить подключение", width=180, height=34,
+                      fg_color=p["accent"], hover_color=p["accent_hover"], text_color="#14121f",
+                      command=self._tunnel_add).pack(side="right")
+
+        lst = ctk.CTkScrollableFrame(c, fg_color="transparent")
+        lst.pack(fill="both", expand=True, padx=20, pady=(0, 16))
+        conns = self.cfg.setdefault("tunnels", [])
+        if not conns:
+            ctk.CTkLabel(lst, text="Подключений пока нет. Нажмите «Добавить подключение».",
+                         text_color=p["muted"], font=ctk.CTkFont(size=13)).pack(anchor="w", pady=10)
+        for conn in conns:
+            self._tunnel_row(lst, conn)
+
+    def _tunnel_row(self, parent, conn: dict) -> None:
+        p = self.p
+        active = self._tunnel_active is not None and self._tunnel_active.get("id") == conn["id"]
+        row = self._card(parent)
+        row.pack(fill="x", pady=4)
+
+        role = "Хост" if conn["role"] == "host" else "Гость"
+        ctk.CTkLabel(row, text=conn["name"], font=ctk.CTkFont(size=14, weight="bold"),
+                     text_color=p["text"]).pack(side="left", padx=(16, 8), pady=12)
+        ctk.CTkLabel(row, text=role, font=ctk.CTkFont(size=12),
+                     text_color=p["muted"]).pack(side="left")
+        state = "● подключено" if active else ""
+        ctk.CTkLabel(row, text=state, font=ctk.CTkFont(size=12),
+                     text_color=p["ok"]).pack(side="left", padx=10)
+
+        ctk.CTkButton(row, text="Удалить", width=80, height=30, fg_color="transparent",
+                      hover_color=p["danger"], text_color=p["danger"],
+                      command=lambda c=conn: self._tunnel_delete(c)).pack(side="right", padx=(4, 12))
+        if active:
+            ctk.CTkButton(row, text="Остановить", width=110, height=30, fg_color=p["panel"],
+                          hover_color=p["border"],
+                          command=self._tunnel_stop).pack(side="right", padx=4)
+        else:
+            ctk.CTkButton(row, text="Открыть", width=100, height=30, fg_color=p["panel"],
+                          hover_color=p["border"],
+                          command=lambda c=conn: self._tunnel_open(c)).pack(side="right", padx=4)
+
+    # --- добавление подключения --------------------------------------------
+
+    def _tunnel_add(self) -> None:
+        p = self.p
+        win = ctk.CTkToplevel(self)
+        win.title("Новое подключение")
+        win.geometry("460x430")
+        win.configure(fg_color=p["bg"])
+        win.transient(self)
+
+        ctk.CTkLabel(win, text="Добавить подключение", font=ctk.CTkFont(size=18, weight="bold"),
+                     text_color=p["text"]).pack(anchor="w", padx=20, pady=(18, 10))
+
+        ctk.CTkLabel(win, text="Я:", font=ctk.CTkFont(size=12), text_color=p["muted"]
+                     ).pack(anchor="w", padx=20)
+        role_var = ctk.StringVar(value="host")
+        seg = ctk.CTkSegmentedButton(win, values=["Хост", "Гость"], variable=role_var,
+                                     selected_color=p["accent"], selected_hover_color=p["accent_hover"],
+                                     unselected_color=p["panel"], unselected_hover_color=p["border"],
+                                     text_color=p["text"])
+        seg.pack(fill="x", padx=20, pady=(4, 12))
+        seg.set("Хост")
+
+        ctk.CTkLabel(win, text="Название подключения", font=ctk.CTkFont(size=12),
+                     text_color=p["muted"]).pack(anchor="w", padx=20)
+        name = ctk.CTkEntry(win, height=38, placeholder_text="Сервер у Пети",
+                            fg_color=p["panel"], border_color=p["border"])
+        name.pack(fill="x", padx=20, pady=(4, 12))
+
+        hint = ctk.CTkLabel(win, text="", font=ctk.CTkFont(size=11), text_color=p["muted"],
+                            wraplength=400, justify="left")
+        hint.pack(anchor="w", padx=20, pady=(0, 12))
+
+        def update_hint(_v=None):
+            if role_var.get() == "Хост":
+                hint.configure(text="Хост раздаёт свой сервер. После создания сохраните файл "
+                                    "приглашения и отправьте гостю.")
+            else:
+                hint.configure(text="Гость подключается к серверу друга. Импортируйте файл "
+                                    "приглашения от хоста.")
+        seg.configure(command=update_hint)
+        update_hint()
+
+        def create():
+            nm = name.get().strip()
+            if not nm:
+                messagebox.showwarning("Подключение", "Введите название.", parent=win)
+                return
+            role = "host" if role_var.get() == "Хост" else "guest"
+            key = tunnel_manager.generate_key()
+            conn = {"id": uuid4().hex[:8], "name": nm, "role": role, "key": key}
+            self.cfg.setdefault("tunnels", []).append(conn)
+            self.save()
+            win.destroy()
+            self._rebuild("tunnel")
+            self._tunnel_open(conn)
+
+        ctk.CTkButton(win, text="Создать", height=38, fg_color=p["accent"],
+                      hover_color=p["accent_hover"], text_color="#14121f",
+                      command=create).pack(fill="x", padx=20, pady=(4, 8))
+        ctk.CTkButton(win, text="Отмена", height=34, fg_color=p["panel"],
+                      hover_color=p["border"], command=win.destroy
+                      ).pack(fill="x", padx=20, pady=(0, 18))
+        win.after(80, lambda: (win.grab_set(), name.focus_set()))
+
+    def _tunnel_delete(self, conn: dict) -> None:
+        if not messagebox.askyesno("Удалить", f"Удалить подключение «{conn['name']}»?"):
+            return
+        if self._tunnel_active is not None and self._tunnel_active.get("id") == conn["id"]:
+            self._tunnel_stop()
+        self.cfg["tunnels"] = [c for c in self.cfg.get("tunnels", []) if c["id"] != conn["id"]]
+        self.save()
+        self._rebuild("tunnel")
+
+    # --- экран подключения --------------------------------------------------
+
+    def _tunnel_open(self, conn: dict) -> None:
+        if self._tunnel_active is not None and self._tunnel_active.get("id") != conn["id"]:
+            messagebox.showwarning("Подключение",
+                                   "Одновременно можно использовать только одно подключение.\n"
+                                   "Сначала остановите текущее.")
+            return
+        p, c = self.p, self.content
+        for w in c.winfo_children():
+            w.destroy()
+
+        head = ctk.CTkFrame(c, fg_color="transparent")
+        head.pack(fill="x", padx=20, pady=(24, 10))
+        ctk.CTkButton(head, text="← Назад", width=90, height=32, fg_color=p["panel"],
+                      hover_color=p["border"], command=lambda: self._rebuild("tunnel")
+                      ).pack(side="left")
+        ctk.CTkLabel(head, text=conn["name"], font=ctk.CTkFont(size=22, weight="bold"),
+                     text_color=p["text"]).pack(side="left", padx=14)
+
+        self.tunnel_status = ctk.CTkLabel(c, text="", font=ctk.CTkFont(size=12),
+                                          text_color=p["muted"], wraplength=760, justify="left")
+        self.tunnel_status.pack(anchor="w", padx=28, pady=(0, 8))
+
+        if conn["role"] == "host":
+            self._tunnel_host_ui(c, conn)
+        else:
+            self._tunnel_guest_ui(c, conn)
+
+    def _tunnel_host_ui(self, c, conn: dict) -> None:
+        p = self.p
+        card = self._card(c)
+        card.pack(fill="x", padx=20, pady=6)
+        ctk.CTkLabel(card, text="1. Отдайте ключ гостю", font=ctk.CTkFont(size=14, weight="bold"),
+                     text_color=p["text"]).pack(anchor="w", padx=16, pady=(14, 4))
+        ctk.CTkLabel(card, text="Создайте файл приглашения и отправьте его гостю любым способом.",
+                     font=ctk.CTkFont(size=12), text_color=p["muted"]).pack(anchor="w", padx=16)
+        ctk.CTkButton(card, text="Отдать ключ гостю (сохранить файл)", height=38,
+                      fg_color=p["accent"], hover_color=p["accent_hover"], text_color="#14121f",
+                      command=lambda: self._tunnel_host_invite(conn)
+                      ).pack(fill="x", padx=16, pady=(10, 14))
+
+        card2 = self._card(c)
+        card2.pack(fill="x", padx=20, pady=6)
+        ctk.CTkLabel(card2, text="2. Импортируйте ответ гостя", font=ctk.CTkFont(size=14, weight="bold"),
+                     text_color=p["text"]).pack(anchor="w", padx=16, pady=(14, 4))
+        ctk.CTkLabel(card2, text="Гость пришлёт файл ответа — выберите его, чтобы поднять туннель.",
+                     font=ctk.CTkFont(size=12), text_color=p["muted"]).pack(anchor="w", padx=16)
+        ctk.CTkButton(card2, text="Импортировать ответ гостя", height=38,
+                      fg_color=p["accent"], hover_color=p["accent_hover"], text_color="#14121f",
+                      command=lambda: self._tunnel_host_import(conn)
+                      ).pack(fill="x", padx=16, pady=(10, 14))
+
+    def _tunnel_guest_ui(self, c, conn: dict) -> None:
+        p = self.p
+        card = self._card(c)
+        card.pack(fill="x", padx=20, pady=6)
+        ctk.CTkLabel(card, text="1. Импортируйте приглашение хоста", font=ctk.CTkFont(size=14, weight="bold"),
+                     text_color=p["text"]).pack(anchor="w", padx=16, pady=(14, 4))
+        ctk.CTkLabel(card, text="Выберите файл, который прислал хост. После этого сохраните "
+                                "файл ответа и отправьте его обратно.",
+                     font=ctk.CTkFont(size=12), text_color=p["muted"]).pack(anchor="w", padx=16)
+        ctk.CTkButton(card, text="Импортировать приглашение", height=38,
+                      fg_color=p["accent"], hover_color=p["accent_hover"], text_color="#14121f",
+                      command=lambda: self._tunnel_guest_import(conn)
+                      ).pack(fill="x", padx=16, pady=(10, 14))
+
+    def _tunnel_set_status(self, text: str, ok: bool = False) -> None:
+        if hasattr(self, "tunnel_status") and self.tunnel_status.winfo_exists():
+            self.tunnel_status.configure(text=text, text_color=self.p["ok"] if ok else self.p["muted"])
+
+    def _save_dialog(self, conn: dict, suffix: str, payload: str) -> bool:
+        path = filedialog.asksaveasfilename(
+            title="Сохранить файл",
+            defaultextension=".json",
+            initialfile=f"{conn['name']}-{suffix}.json",
+            filetypes=[("JSON", "*.json")])
+        if not path:
+            return False
+        Path(path).write_text(payload, encoding="utf-8")
+        return True
+
+    def _load_dialog(self) -> dict | None:
+        path = filedialog.askopenfilename(title="Выберите файл", filetypes=[("JSON", "*.json")])
+        if not path:
+            return None
+        return json.loads(Path(path).read_text(encoding="utf-8"))
+
+    def _tunnel_host_invite(self, conn: dict) -> None:
+        if self._tunnel_session is not None:
+            messagebox.showwarning("Туннель", "Приглашение уже создано. Импортируйте ответ гостя "
+                                              "или остановите подключение.")
+            return
+        tunnel_manager.set_key(conn["key"])
+        try:
+            host = tunnel_manager.TunnelHost()
+            token = host.start(conn["name"])
+        except Exception as exc:
+            messagebox.showerror("Туннель", str(exc))
+            return
+        payload = json.dumps({
+            "type": "nexus-tunnel",
+            "version": 1,
+            "role": "invite",
+            "name": conn["name"],
+            "key": conn["key"],
+            "token": token,
+        }, ensure_ascii=False, indent=1)
+        if not self._save_dialog(conn, "приглашение", payload):
+            host.stop()
+            return
+        self._tunnel_active = conn
+        self._tunnel_session = host
+        self._tunnel_set_status("Файл приглашения сохранён. Отправьте его гостю, "
+                                "затем импортируйте ответ.", ok=True)
+
+    def _tunnel_host_import(self, conn: dict) -> None:
+        session = self._tunnel_session
+        if session is None or self._tunnel_active is None or self._tunnel_active.get("id") != conn["id"]:
+            messagebox.showwarning("Туннель", "Сначала сохраните файл приглашения.")
+            return
+        try:
+            data = self._load_dialog()
+        except Exception as exc:
+            messagebox.showerror("Туннель", f"Не удалось прочитать файл: {exc}")
+            return
+        if data is None:
+            return
+        if data.get("type") != "nexus-tunnel" or data.get("role") != "answer":
+            messagebox.showerror("Туннель", "Это не файл ответа гостя.")
+            return
+        tunnel_manager.set_key(conn["key"])
+        self._tunnel_set_status("Устанавливаю соединение…")
+        result = {}
+
+        def worker():
+            try:
+                session.connect(data["token"])
+                result["ok"] = True
+            except Exception as exc:  # noqa: BLE001
+                result["err"] = str(exc)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+        def poll():
+            if not result:
+                self.after(200, poll)
+                return
+            if result.get("ok"):
+                self._tunnel_set_status(
+                    "Туннель установлен. Гость подключается к localhost:25566", ok=True)
+            else:
+                self._tunnel_set_status(f"Ошибка: {result.get('err')}")
+        poll()
+
+    def _tunnel_guest_import(self, conn: dict) -> None:
+        try:
+            data = self._load_dialog()
+        except Exception as exc:
+            messagebox.showerror("Туннель", f"Не удалось прочитать файл: {exc}")
+            return
+        if data is None:
+            return
+        if data.get("type") != "nexus-tunnel" or data.get("role") != "invite":
+            messagebox.showerror("Туннель", "Это не файл приглашения хоста.")
+            return
+        tunnel_manager.set_key(data.get("key", conn["key"]))
+        try:
+            guest = tunnel_manager.TunnelGuest()
+            answer = guest.connect(data["token"], conn["name"])
+        except Exception as exc:
+            messagebox.showerror("Туннель", str(exc))
+            return
+        payload = json.dumps({
+            "type": "nexus-tunnel",
+            "version": 1,
+            "role": "answer",
+            "name": conn["name"],
+            "token": answer,
+        }, ensure_ascii=False, indent=1)
+        if not self._save_dialog(conn, "ответ", payload):
+            guest.stop()
+            return
+        self._tunnel_active = conn
+        self._tunnel_session = guest
+        self._tunnel_set_status("Файл ответа сохранён. Отправьте его хосту. "
+                                "После этого подключайтесь к localhost:25566", ok=True)
+
+    def _tunnel_stop(self) -> None:
+        session = getattr(self, "_tunnel_session", None)
+        if session is not None:
+            try:
+                session.stop()
+            except Exception:
+                pass
+        self._tunnel_session = None
+        self._tunnel_active = None
+        if self.page == "tunnel":
+            self._rebuild("tunnel")
 
     def _page_home(self) -> None:
         p, c = self.p, self.content

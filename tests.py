@@ -172,6 +172,38 @@ def test_updater_compare() -> None:
     assert updater.APP_VERSION.startswith("v")
 
 
+def test_tunnel_security_and_signaling() -> None:
+    from launcher_tunnel import security, signaling
+
+    security.set_key(security.generate_key())
+    assert len(security.fingerprint()) == 16
+
+    sample_sdp = "v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\ns=-\r\n"
+    invite = signaling.pack_invite("my-server", sample_sdp)
+    out = signaling.unpack_invite(invite)
+    assert out["role"] == "host"
+    assert out["label"] == "my-server"
+    assert out["sdp"] == sample_sdp
+    assert len(invite) < 800  # сжатие: компактное приглашение
+
+    response = signaling.pack_response(
+        "friend",
+        sample_sdp + "a=candidate:1 1 UDP 1 1.2.3.4 12345 typ host\r\n",
+    )
+    out2 = signaling.unpack_response(response)
+    assert out2["role"] == "guest"
+    assert out2["label"] == "friend"
+
+    # changing key breaks verification
+    security.set_key(security.generate_key())
+    try:
+        signaling.unpack_invite(invite)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError("expected security error after key change")
+
+
 def demo() -> str:
     """Headless self-check: build the main window, tear it down."""
     from nexus import ui
@@ -183,6 +215,31 @@ def demo() -> str:
         app.update_idletasks()
     app.destroy()
     return "ok"
+
+
+def test_tunnel_webrtc_roundtrip() -> None:
+    import time
+
+    from launcher_tunnel.peer import Peer
+
+    got = {"host": [], "guest": []}
+    host = Peer(on_message=lambda d: got["host"].append(d))
+    guest = Peer(on_message=lambda d: got["guest"].append(d))
+    try:
+        offer = host.create_offer()
+        answer = guest.handle_invite(offer)
+        host.handle_response(answer)
+        assert host.connected and guest.connected
+        host.send(b"ping")
+        guest.send(b"pong")
+        deadline = time.time() + 5
+        while time.time() < deadline and (not got["host"] or not got["guest"]):
+            time.sleep(0.05)
+        assert got["guest"] == [b"ping"]
+        assert got["host"] == [b"pong"]
+    finally:
+        host.close()
+        guest.close()
 
 
 if __name__ == "__main__":

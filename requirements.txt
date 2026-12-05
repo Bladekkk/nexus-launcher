@@ -3,3 +3,7 @@ pillow>=10
 minecraft-launcher-lib>=6
 psutil>=6
 pyinstaller>=6
+aiortc>=1.11
+aioice>=0.8
+cryptography>=41
+msgpack>=1.0
