@@ -1,4 +1,4 @@
-"""Сбор и обмен сигнальной информацией без внешнего сервера.
+"""Сбор и обмен сигнальной информации без внешнего сервера.
 
 Пользователь копирует приглашение/ответ текстом и отправляет через любой канал.
 """
@@ -13,42 +13,25 @@ from . import security
 from .config import OFFER_EXPIRE
 
 # ICE-кандидаты уже лежат в SDP (строки a=candidate), поэтому отдельно их не храним.
-# zlib сжимает JSON+SDP в ~5 раз, иначе base64-приглашение выходит на несколько КБ.
+# zlib сжимает JSON+SDP в ~10 раз, так что фильтровать ради размера не нужно.
+# Но IPv6-кандидаты (ULA-адреса типа fde9:...) Windows выдаёт каждому хосту случайный
+# префикс, и такие адреса между двумя машинами НЕ РАЗРОУТЫВАЮТСЯ НИ В КОЕМ СЛУЧАЕ —
+# даже в одной локальной сети. Приоритет у всех host-кандидатов одинаковый, и ICE
+# перебирает мёртвые IPv6-первые, съедая весь CONNECT_TIMEOUT.
+# Поэтому оставляем IPv4 host + srflx + relay, отбрасываем только IPv6.
 
 
 def _compact(sdp: str) -> str:
-    # ponytail: оставляем IPv4 srflx + тот host-кандидат, через который STUN вышел
-    # в интернет (raddr). Виртуальные адаптеры (Docker/VirtualBox) только раздувают
-    # приглашение. Для IPv6-only сетей вернуть фильтр.
     nl = "\r\n" if "\r\n" in sdp else "\n"
     lines = sdp.split(nl)
-    cands = [l for l in lines if l.startswith("a=candidate:")]
-
-    def ip_of(line: str) -> str:
-        parts = line.split()
-        return parts[4] if len(parts) >= 5 else ""
-
-    def typ_of(line: str) -> str:
-        parts = line.split()
-        return parts[parts.index("typ") + 1] if "typ" in parts and parts.index("typ") + 1 < len(parts) else ""
-
-    srflx_raddr = None
-    for line in cands:
-        if typ_of(line) == "srflx":
-            parts = line.split()
-            if "raddr" in parts:
-                srflx_raddr = parts[parts.index("raddr") + 1]
-            break
 
     def keep(line: str) -> bool:
+        # оставим всё, кроме IPv6-кандидатов
         if not line.startswith("a=candidate:"):
             return True
-        ip, typ = ip_of(line), typ_of(line)
-        if ":" in ip:  # IPv6
-            return False
-        if srflx_raddr and typ == "host" and ip != srflx_raddr:
-            return False
-        return True
+        parts = line.split()
+        # parts[4] — это IP; если IPv6 (там ':'), выкидываем
+        return len(parts) < 5 or ":" not in parts[4]
 
     return nl.join(l for l in lines if keep(l))
 

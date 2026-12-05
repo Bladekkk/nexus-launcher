@@ -29,7 +29,6 @@ DEFAULTS = {
     "nickname": "Steve",
     "profiles": [],
     "servers": [],
-    "tunnels": [],
     "selected_profile": None,
     "min_ram_mb": 1024,
     "max_ram_mb": 4096,
