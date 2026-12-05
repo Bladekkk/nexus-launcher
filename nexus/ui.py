@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import shutil
 import sys
 import threading
 import time
@@ -10,7 +11,7 @@ from uuid import uuid4
 
 import customtkinter as ctk
 
-from . import core, monitor, paths, servers, theme
+from . import core, monitor, paths, servers, theme, updater
 from .picker import VersionPicker
 
 FALLBACK_VERSIONS = ["26.3", "1.21.4", "1.21.1", "1.20.6", "1.20.1", "1.19.4", "1.18.2", "1.16.5", "1.12.2", "1.8.9"]
@@ -22,6 +23,13 @@ DIFFICULTIES = ["peaceful", "easy", "normal", "hard"]
 GAMEMODES = ["survival", "creative", "adventure", "spectator"]
 
 
+def _server_extra(srv: dict) -> list:
+    q = servers.query(srv)
+    online = f"{q['online']} / {q['max']}" if q else "—"
+    t = servers.tps(srv)
+    return [("Онлайн", online), ("TPS", f"{t:.1f}" if t is not None else "—")]
+
+
 def _blend(fg: str, bg: str, k: float) -> str:
     """Смешивает hex-цвета — в TkCanvas нет альфа-канала."""
     a = [int(fg[i:i + 2], 16) for i in (1, 3, 5)]
@@ -31,11 +39,13 @@ def _blend(fg: str, bg: str, k: float) -> str:
 
 class Meter(ctk.CTkFrame):
     """Полосы CPU/RAM и спарклайн загрузки одного процесса (вместе с детьми)."""
+    # TODO: заставить онлайн и тпс нормально выглядеть, вынести названия туда же куда CPU и RAM
 
     def __init__(self, parent, p: dict, title: str, pid_getter, interval: int = 1500,
-                 points: int = 48) -> None:
+                 points: int = 48, extra=None) -> None:
         super().__init__(parent, corner_radius=12, fg_color=p["card"])
         self.p, self.pid_getter, self.interval = p, pid_getter, interval
+        self.extra = extra  # () -> [(имя, значение)]  — например онлайн/TPS
         # как в диспетчере задач: график сразу во всю ширину, просто плоский
         self.hist: deque[float] = deque([0.0] * points, maxlen=points)
         self.total_ram = monitor.system_ram_mb()
@@ -46,10 +56,20 @@ class Meter(ctk.CTkFrame):
         grid.pack(fill="x", padx=16)
         self.cpu_val, self.cpu_bar = self._row(grid, 0, "CPU")
         self.ram_val, self.ram_bar = self._row(grid, 1, "RAM")
+        self.extra_vals: list = []
+        if extra:
+            for i in range(2, 4):
+                ctk.CTkLabel(grid, text="", width=36, anchor="w", font=ctk.CTkFont(size=12),
+                             text_color=p["muted"]).grid(row=i, column=0, sticky="w")
+                val = ctk.CTkLabel(grid, text="—", width=124, anchor="w",
+                                   font=ctk.CTkFont(size=12), text_color=p["text"])
+                val.grid(row=i, column=1, sticky="w")
+                self.extra_vals.append(val)
 
         self.canvas = Canvas(self, height=40, bg=p["card"], highlightthickness=0, bd=0)
         self.canvas.pack(fill="x", padx=16, pady=(10, 12))
         self.canvas.bind("<Configure>", lambda _e: self._draw_spark())
+        self._extra_tick = 0
         self.tick()
 
     def _row(self, parent, row: int, name: str):
@@ -87,6 +107,13 @@ class Meter(ctk.CTkFrame):
             self.cpu_bar.set(0)
             self.ram_bar.set(0)
             self.hist = deque([0.0] * self.hist.maxlen, maxlen=self.hist.maxlen)
+        if self.extra and self.extra_vals:
+            # ponytail: пинг сервера — сетевой запрос, раз в ~6с вместо 1.5с
+            self._extra_tick += 1
+            if self._extra_tick == 1 or self._extra_tick % 4 == 0:
+                rows = list(self.extra())
+                for lbl, (name, value) in zip(self.extra_vals, rows):
+                    lbl.configure(text=f"{name}: {value}")
         self._draw_spark()
         self.after(self.interval, self.tick)
 
@@ -131,6 +158,7 @@ class App(ctk.CTk):
         self.log_buffer: deque[str] = deque(maxlen=5000)
         self.console_buffers: dict[str, deque[str]] = {}
         self.versions = FALLBACK_VERSIONS
+        self._update_available: dict | None = None
         self.page = "home"
 
         self.title("Nexus Launcher")
@@ -150,6 +178,7 @@ class App(ctk.CTk):
         self._build()
         self._flush_logs()
         threading.Thread(target=self._load_versions, daemon=True).start()
+        threading.Thread(target=self._check_update, daemon=True).start()
         self.after(2000, self._poll_game_state)
 
     # --- infra -------------------------------------------------------------
@@ -175,6 +204,27 @@ class App(ctk.CTk):
             self.log_box.see("end")
             self.log_box.configure(state="disabled")
         self.after(250, self._flush_logs)
+
+    def _check_update(self) -> None:
+        rel = updater.latest_release()
+        if rel is None:
+            return
+        self._update_url = rel["url"]
+        if updater.is_newer(rel["tag"]):
+            self._update_available = rel  # after() из чужого потока теряется — покажем из опроса
+
+    def _show_update(self) -> None:
+        rel = self._update_available
+        if rel is None or not hasattr(self, "update_box") or not self.update_box.winfo_exists():
+            return
+        if self.update_box.winfo_ismapped():
+            return
+        self.update_hint.configure(text=f"Доступна новая версия {rel['tag']}")
+        self.update_box.grid(row=0, column=0, sticky="ew", pady=(0, 10))
+
+    def _open_release(self) -> None:
+        import webbrowser
+        webbrowser.open(self._update_url)
 
     def _load_versions(self) -> None:
         import minecraft_launcher_lib as mll
@@ -216,19 +266,29 @@ class App(ctk.CTk):
         if hasattr(self, "game_meter") and pid is not None:
             pass  # Meter reads core.game_pid() in its own tick already
         srv = getattr(self, "server_view", None)
-        if srv and hasattr(self, "srv_power_btn"):
+        if srv and hasattr(self, "srv_power_btn") and self.srv_power_btn.winfo_exists():
             self._refresh_server_status(srv)
+        self._show_update()
         self.after(2000, self._poll_game_state)
 
     def _on_close(self) -> None:
         self.save()
         self.destroy()
 
-    def _rebuild(self, page: str | None = None) -> None:
+    def _rebuild(self, page: str | None = None, full: bool = False) -> None:
         self.page = page or self.page
-        for child in self.winfo_children():
+        if full or not hasattr(self, "content") or not self.content.winfo_exists():
+            for child in self.winfo_children():
+                child.destroy()
+            self._build()
+            return
+        # пересобираем только контент, боковое меню не трогаем — переключение вдвое дешевле
+        for child in self.content.winfo_children():
             child.destroy()
-        self._build()
+        self._build_page()
+        for key, btn in self.nav_buttons.items():
+            btn.configure(fg_color=self.p["card"] if key == self.page else "transparent",
+                          text_color=self.p["accent"] if key == self.page else self.p["text"])
 
     # --- layout ------------------------------------------------------------
 
@@ -254,8 +314,31 @@ class App(ctk.CTk):
             b.pack(fill="x", padx=12, pady=3)
             self.nav_buttons[key] = b
 
+        # низ боковой панели: версия всегда + плашка обновления, когда оно есть
+        foot = ctk.CTkFrame(side, fg_color="transparent")
+        foot.pack(side="bottom", fill="x", padx=12, pady=(0, 12))
+        foot.grid_columnconfigure(0, weight=1)
+        self.update_box = ctk.CTkFrame(foot, corner_radius=10, fg_color=p["card"],
+                                       border_width=1, border_color=p["border"])
+        self.update_box.grid_columnconfigure(0, weight=1)
+        self.update_hint = ctk.CTkLabel(self.update_box, text="", font=ctk.CTkFont(size=11),
+                                        text_color=p["accent"], wraplength=132)
+        self.update_hint.grid(row=0, column=0, sticky="ew", padx=10, pady=(8, 6))
+        self.update_btn = ctk.CTkButton(self.update_box, text="Обновить", height=30, corner_radius=8,
+                                        fg_color=p["accent"], hover_color=p["accent_hover"],
+                                        text_color="#14121f", font=ctk.CTkFont(size=12),
+                                        command=self._open_release)
+        self.update_btn.grid(row=1, column=0, sticky="ew", padx=8, pady=(0, 8))
+        self.version_label = ctk.CTkLabel(foot, text=updater.APP_VERSION, anchor="w",
+                                          font=ctk.CTkFont(size=11), text_color=p["muted"])
+        self.version_label.grid(row=2, column=0, sticky="ew")
+        self._update_url = f"https://github.com/{updater.REPO}/releases"
+
         self.content = ctk.CTkFrame(self, corner_radius=0, fg_color=p["bg"])
         self.content.grid(row=0, column=1, sticky="nsew")
+        self._build_page()
+
+    def _build_page(self) -> None:
         builders = {"home": self._page_home, "profiles": self._page_profiles, "logs": self._page_logs,
                     "servers": self._page_servers, "settings": self._page_settings}
         builders[self.page]()
@@ -306,11 +389,9 @@ class App(ctk.CTk):
         self.prof_info = ctk.CTkLabel(head, text="", font=ctk.CTkFont(size=12),
                                       text_color=p["muted"])
         self.prof_info.pack(side="right")
-        self.prof_menu = ctk.CTkOptionMenu(prof_card, height=38, font=ctk.CTkFont(size=14),
-                                           fg_color=p["panel"], button_color=p["border"],
-                                           button_hover_color=p["accent"], dropdown_fg_color=p["panel"],
-                                           dropdown_hover_color=p["card"], dynamic_resizing=False,
-                                           values=["— нет сборок —"], command=self._on_profile_select)
+        self.prof_menu = VersionPicker(prof_card, p, [],
+                                       on_change=self._on_profile_select,
+                                       placeholder="Поиск сборки…")
         self.prof_menu.pack(fill="x", padx=16, pady=(0, 14))
 
         self.play_btn = ctk.CTkButton(box, text="Играть", height=52, corner_radius=10,
@@ -344,7 +425,7 @@ class App(ctk.CTk):
         self.nick_entry.delete(0, "end")
         self.nick_entry.insert(0, self.cfg["nickname"])
         names = [pr["name"] for pr in self.cfg["profiles"]]
-        self.prof_menu.configure(values=names or ["— нет сборок —"])
+        self.prof_menu.configure_values(names)
         prof = self._selected_profile()
         if prof:
             self.prof_menu.set(prof["name"])
@@ -680,13 +761,14 @@ class App(ctk.CTk):
         self.server_view = srv
         self._title(c, srv["name"])
 
-        scroll = ctk.CTkScrollableFrame(c, fg_color="transparent")
-        scroll.pack(fill="both", expand=True)
-
-        bar = ctk.CTkFrame(scroll, fg_color="transparent")
+        bar = ctk.CTkFrame(c, fg_color="transparent")
         bar.pack(fill="x", padx=20, pady=(0, 6))
         ctk.CTkButton(bar, text="← Назад", width=90, height=32, fg_color=p["card"],
                       hover_color=p["border"], command=self._render_server_list).pack(side="left", padx=(0, 6))
+        mc = servers.mod_count(srv)
+        ctk.CTkLabel(bar, text=f"{mc} модов добавлено" if mc else "моды не добавлены",
+                     font=ctk.CTkFont(size=12), text_color=p["text"] if mc else p["muted"]
+                     ).pack(side="left", padx=(0, 10))
         self.srv_status = ctk.CTkLabel(bar, text="", font=ctk.CTkFont(size=12), text_color=p["muted"])
         self.srv_status.pack(side="left", padx=8)
         self.srv_power_btn = ctk.CTkButton(bar, text="Запуск", width=110, height=32,
@@ -703,7 +785,11 @@ class App(ctk.CTk):
                       hover_color=p["border"], text_color=p["danger"],
                       command=lambda: self._delete_server(srv)).pack(side="right", padx=(6, 0))
 
-        self.srv_meter = Meter(scroll, p, "Нагрузка сервера", lambda s=srv: servers.pid(s))
+        scroll = ctk.CTkScrollableFrame(c, fg_color="transparent")
+        scroll.pack(fill="both", expand=True)
+
+        self.srv_meter = Meter(scroll, p, "Нагрузка сервера", lambda s=srv: servers.pid(s),
+                               extra=lambda s=srv: _server_extra(s))
         self.srv_meter.pack(fill="x", padx=20, pady=(0, 6))
 
         self.srv_console = ctk.CTkTextbox(scroll, corner_radius=12, fg_color="#0c0c14",
@@ -808,21 +894,12 @@ class App(ctk.CTk):
             if mod_files:
                 rel_names = [str(f.relative_to(servers.server_dir(srv))) for f in mod_files]
 
-                # Выбор конфига сверху
-                self.mod_file_menu = ctk.CTkOptionMenu(
-                    cfg_frame,
-                    height=36,
-                    values=rel_names,
-                    fg_color=p["panel"],
-                    button_color=p["border"],
-                    dropdown_fg_color=p["panel"],
-                    dynamic_resizing=False,
-                    command=lambda name: self._load_mod_config(srv, name)
-                )
-                self.mod_file_menu.pack(
-                    fill="x",
-                    pady=(0, 8)
-                )
+                # Выбор конфига сверху — тот же поиск-попап, что и выбор версии
+                self.mod_file_menu = VersionPicker(
+                    cfg_frame, p, rel_names,
+                    on_change=lambda name: self._load_mod_config(srv, name),
+                    placeholder="Поиск конфига…")
+                self.mod_file_menu.pack(fill="x", pady=(0, 8))
 
                 # Редактор снизу, на всю ширину и высоту
                 self.mod_editor = ctk.CTkTextbox(
@@ -907,7 +984,9 @@ class App(ctk.CTk):
         self.after(0, push)
 
     def _refresh_server_status(self, srv: dict) -> None:
-        if getattr(self, "server_view", None) is srv and hasattr(self, "srv_status"):
+        # winfo_exists — иначе после ухода со страницы сервера опрос падал в TclError
+        if (getattr(self, "server_view", None) is srv and hasattr(self, "srv_status")
+                and self.srv_status.winfo_exists()):
             alive = servers.is_running(srv)
             self.srv_status.configure(text="работает" if alive else "остановлен",
                                       text_color=self.p["ok"] if alive else self.p["muted"])
@@ -1071,9 +1150,50 @@ class App(ctk.CTk):
                      text_color=p["text"]).pack(anchor="w", padx=16, pady=(14, 4))
         ctk.CTkLabel(card3, text=str(paths.ROOT), font=ctk.CTkFont(size=12),
                      text_color=p["muted"]).pack(anchor="w", padx=16, pady=(0, 8))
-        ctk.CTkButton(card3, text="Открыть папку данных", height=34, fg_color=p["panel"],
-                      hover_color=p["border"],
-                      command=lambda: core.open_folder(paths.ROOT)).pack(anchor="w", padx=16, pady=(0, 14))
+
+        buttons_frame = ctk.CTkFrame(card3, fg_color="transparent")
+        buttons_frame.pack(fill="x", padx=16, pady=(0, 14))
+
+        buttons_frame.grid_columnconfigure(0, weight=1)
+        buttons_frame.grid_columnconfigure(1, weight=1)
+
+        ctk.CTkButton(
+            buttons_frame,
+            text="Открыть папку данных",
+            height=34,
+            fg_color=p["panel"],
+            hover_color=p["border"],
+            command=lambda: core.open_folder(paths.ROOT)
+        ).grid(row=0, column=0, sticky="ew", padx=(0, 4))
+
+        ctk.CTkButton(
+            buttons_frame,
+            text="Удалить данные",
+            height=34,
+            fg_color=p["panel"],
+            hover_color=p["border"],
+            text_color=p["danger"],
+            command=self._wipe_data
+        ).grid(row=0, column=1, sticky="ew", padx=(4, 0))
+
+    def _wipe_data(self) -> None:
+        if not messagebox.askyesno("Удалить данные",
+                                   "Удалить все данные лаунчера?\n"
+                                   "Профили, серверы, скачанные версии и Java будут стёрты."):
+            return
+        for child in paths.ROOT.iterdir():
+            try:
+                shutil.rmtree(child) if child.is_dir() else child.unlink()
+            except OSError:
+                pass  # ponytail: файлы, занятые запущенной игрой/сервером, остаются до перезапуска
+        for d in (paths.GAME, paths.JAVA, paths.SERVERS, paths.LOGS):
+            d.mkdir(parents=True, exist_ok=True)
+        self.cfg = dict(paths.DEFAULTS)
+        self.save()
+        self.p = theme.palette(self.cfg["theme"])
+        self._rebuild(full=True)
+        self._apply_alpha()
+        messagebox.showinfo("Данные лаунчера", "Данные лаунчера очищены")
 
     def _set_ram(self, which: str, value: float) -> None:
         value = int(round(value / 512) * 512)
@@ -1094,7 +1214,7 @@ class App(ctk.CTk):
         self.cfg["theme"] = name
         self.save()
         self.p = theme.palette(name)
-        self._rebuild()
+        self._rebuild(full=True)
         self._apply_alpha()
 
     def _apply_alpha(self) -> None:

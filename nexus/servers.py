@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
+import socket
 import subprocess
 import threading
+import time
 import urllib.request
 from pathlib import Path
 
@@ -13,7 +16,10 @@ CORES = ["vanilla", "paper", "fabric", "forge"]
 _UA = "NexusLauncher/1.0"
 
 _procs: dict[str, subprocess.Popen] = {}
+_tps: dict[str, float] = {}
 _lock = threading.Lock()
+
+_TPS_RE = re.compile(r"TPS from last [^:]+:\s*\*?([\d.]+)")
 
 
 def server_dir(server: dict) -> Path:
@@ -125,11 +131,26 @@ def start(server: dict, on_line) -> None:
 
     def pump() -> None:
         for line in p.stdout:  # type: ignore[union-attr]
-            on_line(line.rstrip())
+            line = line.rstrip()
+            m = _TPS_RE.search(line)
+            if m:
+                _tps[server["id"]] = float(m.group(1))
+            on_line(line)
         on_line(f"[сервер остановлен, код {p.wait()}]")
+        _tps.pop(server["id"], None)
         _procs.pop(server["id"], None)
 
     threading.Thread(target=pump, daemon=True).start()
+
+    if server.get("core") == "paper":
+        def poll_tps() -> None:
+            # ponytail: TPS есть только у Paper/Spigot; опрашиваем раз в 15с, чтобы не спамить консоль
+            while is_running(server):
+                time.sleep(15)
+                if is_running(server):
+                    command(server, "tps")
+
+        threading.Thread(target=poll_tps, daemon=True).start()
 
 
 def command(server: dict, text: str) -> None:
@@ -199,3 +220,62 @@ def mod_configs(server: dict) -> list[Path]:
             out.extend(base.rglob('*.toml'))
             out.extend(base.rglob('*.json'))
     return out
+
+
+def mod_count(server: dict) -> int:
+    d = server_dir(server) / "mods"
+    return len(list(d.glob("*.jar"))) if d.is_dir() else 0
+
+
+def query(server: dict, timeout: float = 1.0) -> dict | None:
+    """Server List Ping: онлайн/макс без нагрузки на сам сервер."""
+    port = server.get("port", 25565)
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=timeout) as s:
+            def varint(n: int) -> bytes:
+                n &= 0xFFFFFFFF
+                out = b""
+                while True:
+                    b = n & 0x7F
+                    n >>= 7
+                    out += bytes([b | (0x80 if n else 0)])
+                    if not n:
+                        return out
+
+            def string(t: str) -> bytes:
+                raw = t.encode("utf-8")
+                return varint(len(raw)) + raw
+
+            hs = (varint(0) + varint(47) + string("127.0.0.1")
+                  + port.to_bytes(2, "big") + varint(1))
+            s.sendall(varint(len(hs)) + hs + b"\x01\x00")
+
+            def read_varint() -> int:
+                num = shift = 0
+                while True:
+                    b = s.recv(1)
+                    if not b:
+                        raise OSError("eof")
+                    num |= (b[0] & 0x7F) << shift
+                    if not b[0] & 0x80:
+                        return num
+                    shift += 7
+
+            read_varint()
+            read_varint()
+            length = read_varint()
+            data = b""
+            while len(data) < length:
+                chunk = s.recv(length - len(data))
+                if not chunk:
+                    raise OSError("eof")
+                data += chunk
+            info = json.loads(data.decode("utf-8"))
+            players = info.get("players") or {}
+            return {"online": players.get("online", 0), "max": players.get("max", 0)}
+    except Exception:
+        return None
+
+
+def tps(server: dict) -> float | None:
+    return _tps.get(server["id"])

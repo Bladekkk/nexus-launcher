@@ -9,6 +9,9 @@ _cache: dict[int, psutil.Process] = {}
 # Процессы, привязанные только что: их CPU-дельта ещё не набралась,
 # первый замер дал бы мусор (сотни процентов на пустом окне).
 _fresh: set[int] = set()
+# Кеш списка дочерних pid: children(recursive=True) стоит ~4мс и звался каждый тик.
+_kids: dict[int, list[int]] = {}
+_child_tick = 0
 # «Типичный» процент: psutil отдаёт сумму по потокам, а мониторы показывают
 # долю от всей машины. База — физические ядра: mc ставит потоков по числу
 # физических ядер, и на логических доля выглядела заниженной вдвое.
@@ -31,18 +34,24 @@ def _track(pid: int) -> psutil.Process | None:
 
 def stats(pids) -> dict:
     procs: dict[int, psutil.Process] = {}
+    global _child_tick
+    _child_tick += 1
+    rescan = _child_tick % 5 == 1  # ponytail: children() ~4мс, дёргало UI; скан раз в 5 тиков
     for pid in pids:
         p = _track(pid) if pid else None
         if p is None:
             continue
         procs[p.pid] = p
-        try:
-            for child in p.children(recursive=True):
-                cp = _track(child.pid)
-                if cp is not None:
-                    procs[cp.pid] = cp
-        except psutil.Error:
-            pass
+        kids = _kids.get(pid)
+        if kids is None or rescan:
+            try:
+                kids = _kids[pid] = [c.pid for c in p.children(recursive=True)]
+            except psutil.Error:
+                kids = []
+        for kpid in kids:
+            cp = _track(kpid)
+            if cp is not None:
+                procs[cp.pid] = cp
 
     cpu_cores = mem_mb = 0.0
     alive = 0

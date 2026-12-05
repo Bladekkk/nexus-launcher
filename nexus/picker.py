@@ -7,9 +7,10 @@ import customtkinter as ctk
 class VersionPicker(ctk.CTkFrame):
     """ctk.CTkComboBox растягивает дропдаун на весь экран и не листается колесом."""
 
-    def __init__(self, parent, p: dict, values, on_change=None) -> None:
+    def __init__(self, parent, p: dict, values, on_change=None, placeholder="Поиск версии…") -> None:
         super().__init__(parent, fg_color="transparent")
         self.p, self.values, self.on_change = p, list(values), on_change
+        self.placeholder = placeholder
         self.value = self.values[0] if self.values else ""
         self.popup = None
         self.btn = ctk.CTkButton(self, text=self.value or "—", height=38, anchor="w",
@@ -45,7 +46,7 @@ class VersionPicker(ctk.CTkFrame):
         inner = ctk.CTkFrame(win, fg_color=p["panel"], corner_radius=10)
         inner.pack(fill="both", expand=True, padx=1, pady=1)
 
-        search = ctk.CTkEntry(inner, height=32, placeholder_text="Поиск версии…",
+        search = ctk.CTkEntry(inner, height=32, placeholder_text=self.placeholder,
                               fg_color=p["card"], border_color=p["border"],
                               font=ctk.CTkFont(size=12))
         search.pack(fill="x", padx=8, pady=(8, 4))

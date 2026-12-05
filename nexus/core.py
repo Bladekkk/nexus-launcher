@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 import uuid
 from datetime import datetime
 from pathlib import Path
@@ -334,11 +335,20 @@ def launch(profile: dict, nick: str, min_ram: int, max_ram: int) -> None:
     threading.Thread(target=_pipe, args=(_process,), daemon=True).start()
 
 
+_pid_cache: tuple[float, int | None] = (0.0, None)
+
+
 def game_pid() -> int | None:
     # ponytail: returns pid if we spawned it OR if we detect a foreign java process running this game dir
     if running():
         return _process.pid
-    return find_running_game()
+    # process_iter по ~250 процессам стоит ~9мс и звался из UI каждые 2с — кеш на 3с
+    global _pid_cache
+    now = time.monotonic()
+    if now - _pid_cache[0] < 3:
+        return _pid_cache[1]
+    _pid_cache = (now, find_running_game())
+    return _pid_cache[1]
 
 
 

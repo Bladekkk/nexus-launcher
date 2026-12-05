@@ -122,6 +122,56 @@ def test_monitor_stats() -> None:
     assert monitor.describe({"procs": 0}) == "процесс не запущен"
 
 
+def test_server_query_slp() -> None:
+    import json
+    import socket
+    import threading
+
+    from nexus import servers
+
+    def varint(n: int) -> bytes:
+        out = b""
+        while True:
+            b = n & 0x7F
+            n >>= 7
+            out += bytes([b | (0x80 if n else 0)])
+            if not n:
+                return out
+
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    port = srv.getsockname()[1]
+
+    def serve() -> None:
+        conn, _ = srv.accept()
+        conn.recv(65536)
+        body = json.dumps({"players": {"online": 3, "max": 20}}).encode()
+        pkt = varint(0) + varint(len(body)) + body
+        conn.sendall(varint(len(pkt)) + pkt)
+        conn.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    assert servers.query({"port": port}) == {"online": 3, "max": 20}
+    assert servers.query({"port": 1}) is None
+    srv.close()
+
+    assert servers._TPS_RE.search("TPS from last 1m, 5m, 15m: 20.0, 19.9, 19.8").group(1) == "20.0"
+    assert servers._TPS_RE.search(
+        "TPS from last 1m, 5m, 15m: *19.98, 20.0, 20.0").group(1) == "19.98"
+
+
+def test_updater_compare() -> None:
+    from nexus import updater
+
+    assert updater._nums("v0.1.2") == (0, 1, 2)
+    assert updater._nums("v0.1.10") > updater._nums("v0.1.9")
+    assert updater.is_newer("v0.2.0", "v0.1.2")
+    assert not updater.is_newer("v0.1.2", "v0.1.2")
+    assert not updater.is_newer("v0.1.1", "v0.1.2")
+    assert updater.APP_VERSION.startswith("v")
+
+
 def demo() -> str:
     """Headless self-check: build the main window, tear it down."""
     from nexus import ui

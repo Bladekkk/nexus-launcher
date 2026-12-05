@@ -6,5 +6,6 @@ __pycache__/
 _patch*.py
 _probe.py
 shot.py
+shot_live.py
 make_icon.py
 .idea/
