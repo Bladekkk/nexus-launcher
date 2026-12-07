@@ -144,7 +144,14 @@ def profile_dir(profile: dict) -> Path:
 
 
 def installed_version(profile: dict) -> str:
-    return profile.get("version_id") or profile["version"]
+    if profile.get("version_id"):
+        return profile["version_id"]
+    if profile["core"] != "vanilla":
+        # ponytail: старый профиль без version_id запускался как ваниль — резолвим лоадер с диска
+        found = _loader_id(profile["core"], profile["version"], "")
+        if found:
+            return found
+    return profile["version"]
 
 
 def is_installed(profile: dict) -> bool:
@@ -153,7 +160,8 @@ def is_installed(profile: dict) -> bool:
         return (versions / profile["version_id"]).exists()
     if profile["core"] == "vanilla":
         return (versions / profile["version"]).exists()
-    return False
+    # не-vanilla без version_id: если лоадер уже на диске — считаем установленным
+    return bool(_loader_id(profile["core"], profile["version"], ""))
 
 
 def _cb(stage: str) -> dict:
@@ -167,7 +175,22 @@ def _cb(stage: str) -> dict:
 def _loader_id(loader: str, mc_version: str, fallback: str) -> str:
     versions_dir = paths.GAME / "versions"
     found = [p.name for p in versions_dir.iterdir() if p.is_dir()] if versions_dir.exists() else []
-    matches = [v for v in found if loader in v.lower() and mc_version in v]
+    # папки лоадеров хранят версию игры в разных формах:
+    #   fabric-loader-0.20.1-1.21.4  (MC-версия как есть)
+    #   neoforge-21.1.268            (NeoForge: ведущая "1" отброшена)
+    # матчим обе формы, но только как отдельный сегмент, чтобы 26.3 не путался с 1.26.3
+    forms = {mc_version}
+    nums = [int(n) for n in re.findall(r"\d+", mc_version)[:3]]
+    if len(nums) > 1 and nums[0] == 1:
+        forms.add(".".join(str(n) for n in nums[1:]))
+    matches = []
+    for v in found:
+        if loader not in v.lower():
+            continue
+        for form in forms:
+            if re.search(rf"(?<![\d.]){re.escape(form)}(?=[.\-]|$)", v):
+                matches.append(v)
+                break
     return max(matches, key=len) if matches else fallback
 
 
@@ -243,7 +266,11 @@ def _install_neoforge(mc_version: str, java: str) -> str:
                        capture_output=True, text=True, encoding="utf-8", errors="replace")
     if r.returncode != 0:
         raise RuntimeError(f"NeoForge installer: {(r.stdout + r.stderr)[-600:]}")
-    return _loader_id("neoforge", mc_version, mc_version)
+    vid = _loader_id("neoforge", mc_version, "")
+    if not vid:
+        # ponytail: раньше fallback=mc_version молча запускал ванильный клиент — лучше явная ошибка
+        raise RuntimeError(f"NeoForge {ver} установился, но версия клиента не найдена в {paths.GAME / 'versions'}")
+    return vid
 
 
 def install(profile: dict) -> None:

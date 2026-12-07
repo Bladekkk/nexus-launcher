@@ -12,14 +12,23 @@ def test_offline_uuid() -> None:
 
 
 def test_profile_dir_and_config_roundtrip() -> None:
-    from nexus import core
+    import tempfile
+    from pathlib import Path
+
+    from nexus import core, paths
 
     prof = {"id": "abc123", "name": "Test", "core": "fabric", "version": "1.21.4"}
     assert core.profile_dir(prof).name == "abc123"
-    assert core.installed_version(prof) == "1.21.4"
-    prof["version_id"] = "fabric-loader-0.16-1.21.4"
-    assert core.installed_version(prof) == "fabric-loader-0.16-1.21.4"
-    assert core.is_installed(prof) is False
+    # изолируем от установленных версий на диске
+    old = paths.GAME
+    paths.GAME = Path(tempfile.mkdtemp())
+    try:
+        assert core.installed_version(prof) == "1.21.4"
+        prof["version_id"] = "fabric-loader-0.16-1.21.4"
+        assert core.installed_version(prof) == "fabric-loader-0.16-1.21.4"
+        assert core.is_installed(prof) is False
+    finally:
+        paths.GAME = old
 
 
 def test_server_properties_roundtrip() -> None:
@@ -205,8 +214,41 @@ def test_neoforge_server_launch() -> None:
 
     # server launch must be the neoforge args file, NOT vanilla -jar server.jar
     args = servers.neoforge_launch("21.1.268")
-    assert args[0] == "@libraries/net/neoforged/neoforge/21.1.268/server-args.txt"
+    assert args[0] == "@libraries/net/neoforged/neoforge/21.1.268/win_args.txt"
     assert args[1] == "nogui"
+
+
+def test_loader_id_matches_correct_version() -> None:
+    """Лоадер-папки: правильная версия, без путаницы 26.3 / 1.26.3."""
+    import tempfile
+    from pathlib import Path
+
+    from nexus import core, paths
+
+    tmp = Path(tempfile.mkdtemp())
+    old = paths.GAME
+    paths.GAME = tmp
+    try:
+        for name in ("neoforge-26.3.0.118", "neoforge-1.26.3.0.5",
+                     "neoforge-21.1.268", "fabric-loader-0.20.1-1.21.4", "26.3"):
+            (tmp / "versions" / name).mkdir(parents=True)
+        assert core._loader_id("neoforge", "26.3", "") == "neoforge-26.3.0.118"
+        assert core._loader_id("neoforge", "1.26.3", "") == "neoforge-1.26.3.0.5"
+        assert core._loader_id("neoforge", "1.21.1", "") == "neoforge-21.1.268"
+        assert core._loader_id("neoforge", "1.20.1", "") == ""
+        assert core._loader_id("fabric", "1.21.4", "") == "fabric-loader-0.20.1-1.21.4"
+
+        # профиль без version_id не должен запускать ваниль
+        p = {"core": "neoforge", "version": "1.21.1", "version_id": None}
+        assert core.installed_version(p) == "neoforge-21.1.268"
+        assert core.is_installed(p) is True
+        p2 = {"core": "neoforge", "version": "1.20.1", "version_id": None}
+        assert core.installed_version(p2) == "1.20.1"
+        assert core.is_installed(p2) is False
+        # vanilla не трогаем
+        assert core.installed_version({"core": "vanilla", "version": "26.3"}) == "26.3"
+    finally:
+        paths.GAME = old
 
 
 if __name__ == "__main__":

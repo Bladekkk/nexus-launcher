@@ -82,7 +82,8 @@ def _pick_neoforge(xml: str, prefix: str) -> str | None:
 
 
 def neoforge_launch(neoforge_ver: str) -> list[str]:
-    return [f"@libraries/net/neoforged/neoforge/{neoforge_ver}/server-args.txt", "nogui"]
+    # NeoForge installer создаёт win_args.txt (как и Forge), а не server-args.txt
+    return [f"@libraries/net/neoforged/neoforge/{neoforge_ver}/win_args.txt", "nogui"]
 
 
 def paper_supports(version: str) -> bool:
