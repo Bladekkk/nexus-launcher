@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import core, paths
 
-CORES = ["vanilla", "paper", "fabric", "forge"]
+CORES = ["vanilla", "paper", "fabric", "forge", "neoforge"]
 _UA = "NexusLauncher/1.0"
 
 _procs: dict[str, subprocess.Popen] = {}
@@ -93,6 +93,37 @@ def prepare(server: dict) -> None:
                 raise RuntimeError(f"Forge installer: {(r.stdout + r.stderr)[-600:]}")
             server["launch"] = [f"@libraries/net/minecraftforge/forge/{forge_ver}/win_args.txt",
                                 "nogui"]
+        elif server["core"] == "neoforge":
+            import re
+            # NeoForge version format: MC version is encoded in the NeoForge version
+            # 1.21.1 -> "21.1.", 1.20.6 -> "20.6.", 1.26.3 -> "26.3."
+            nums = [int(n) for n in re.findall(r"\d+", ver)[:3]]
+            if len(nums) > 1 and nums[0] == 1:  # Drop leading "1"
+                nums = nums[1:]
+            prefix_str = ".".join(str(n) for n in nums[:2]) + "."
+            
+            # Find the latest NeoForge version for this MC version
+            req = urllib.request.Request("https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml",
+                                        headers={"User-Agent": _UA})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                xml = r.read().decode("utf-8")
+            versions = [v for v in re.findall(r"<version>([^<]+)</version>", xml) if v.startswith(prefix_str)]
+            stable = [v for v in versions if "beta" not in v]
+            neoforge_ver = (stable or versions)[-1] if versions else None
+            if not neoforge_ver:
+                raise RuntimeError(f"NeoForge для {ver} не найден")
+            
+            jar = d / f"neoforge-{neoforge_ver}-installer.jar"
+            _download(f"https://maven.neoforged.net/releases/net/neoforged/neoforge/{neoforge_ver}/"
+                      f"neoforge-{neoforge_ver}-installer.jar", jar)
+            core.log(f"устан��вка NeoForge {neoforge_ver} server...", "server")
+            r = subprocess.run([core.ensure_java(ver), "-jar", str(jar), "--installServer"],
+                               cwd=str(d), capture_output=True, text=True,
+                               encoding="utf-8", errors="replace")
+            if r.returncode != 0:
+                raise RuntimeError(f"NeoForge installer: {(r.stdout + r.stderr)[-600:]}")
+            server["launch"] = [f"@libraries/net/neoforged/neoforge/{neoforge_ver}/server-args.txt",
+                                 "nogui"]
         else:
             raise RuntimeError(f"Неизвестное ядро: {server['core']}")
 
