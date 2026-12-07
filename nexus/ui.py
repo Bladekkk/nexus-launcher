@@ -235,7 +235,6 @@ class App(ctk.CTk):
         ids: list[str] = []
         if cache.exists() and time.time() - cache.stat().st_mtime < 86400:
             try:
-                import json
                 ids = json.loads(cache.read_text(encoding="utf-8"))
             except ValueError:
                 ids = []
@@ -558,7 +557,7 @@ class App(ctk.CTk):
         self.prof_name = ctk.CTkEntry(grid, height=38, placeholder_text="Моя сборка",
                                       fg_color=p["panel"], border_color=p["border"])
         self.prof_name.grid(row=1, column=0, sticky="ew", padx=(0, 8), pady=(2, 0))
-        self.prof_core = ctk.CTkOptionMenu(grid, height=38, values=list(CORE_LABELS.values())[:5],
+        self.prof_core = ctk.CTkOptionMenu(grid, height=38, values=[CORE_LABELS[k] for k in core.CORES],
                                            fg_color=p["panel"], button_color=p["border"],
                                            dropdown_fg_color=p["panel"], dynamic_resizing=False)
         self.prof_core.grid(row=1, column=1, sticky="ew", padx=8, pady=(2, 0))

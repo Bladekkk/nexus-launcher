@@ -14,6 +14,7 @@ from . import core, paths
 
 CORES = ["vanilla", "paper", "fabric", "forge", "neoforge"]
 _UA = "NexusLauncher/1.0"
+_NEOFORGE_META = "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml"
 
 _procs: dict[str, subprocess.Popen] = {}
 _tps: dict[str, float] = {}
@@ -32,6 +33,12 @@ def _get_json(url: str):
         return json.loads(r.read().decode("utf-8"))
 
 
+def _get_raw(url: str) -> str:
+    req = urllib.request.Request(url, headers={"User-Agent": _UA})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return r.read().decode("utf-8")
+
+
 def _download(url: str, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     core.log(f"скачивание {dest.name}...", "server")
@@ -42,6 +49,40 @@ def _download(url: str, dest: Path) -> None:
     except Exception as exc:
         # ponytail: без VPN часть хостов (CDN Paper) отдаёт 403 — сообщаем понятно, не гадаем
         raise RuntimeError(f"не удалось скачать {dest.name}: {exc}") from exc
+
+
+def neoforge_version(mc_version: str) -> str | None:
+    """Последняя стабильная сборка NeoForge под эту версию игры.
+
+    1.21.1 -> "21.1." префикс (ведущая "1" отбрасывается), 1.26.3 -> "26.3.".
+    ponytail: regex по maven-metadata.xml, кеша нет — lookup раз на установку сервера.
+    """
+    prefix = neoforge_prefix(mc_version)
+    if not prefix:
+        return None
+    # ponytail: maven.neoforged.net рвёт TLS на повторных коннектах — один ретрай, без backoff
+    try:
+        xml = _get_raw(_NEOFORGE_META)
+    except Exception:
+        xml = _get_raw(_NEOFORGE_META)
+    return _pick_neoforge(xml, prefix)
+
+
+def neoforge_prefix(mc_version: str) -> str:
+    nums = [int(n) for n in re.findall(r"\d+", mc_version)[:3]]
+    if len(nums) > 1 and nums[0] == 1:
+        nums = nums[1:]
+    return ".".join(str(n) for n in nums[:2]) + "." if len(nums) >= 2 else ""
+
+
+def _pick_neoforge(xml: str, prefix: str) -> str | None:
+    versions = [v for v in re.findall(r"<version>([^<]+)</version>", xml) if v.startswith(prefix)]
+    stable = [v for v in versions if "beta" not in v]
+    return (stable or versions)[-1] if versions else None
+
+
+def neoforge_launch(neoforge_ver: str) -> list[str]:
+    return [f"@libraries/net/neoforged/neoforge/{neoforge_ver}/server-args.txt", "nogui"]
 
 
 def paper_supports(version: str) -> bool:
@@ -94,36 +135,19 @@ def prepare(server: dict) -> None:
             server["launch"] = [f"@libraries/net/minecraftforge/forge/{forge_ver}/win_args.txt",
                                 "nogui"]
         elif server["core"] == "neoforge":
-            import re
-            # NeoForge version format: MC version is encoded in the NeoForge version
-            # 1.21.1 -> "21.1.", 1.20.6 -> "20.6.", 1.26.3 -> "26.3."
-            nums = [int(n) for n in re.findall(r"\d+", ver)[:3]]
-            if len(nums) > 1 and nums[0] == 1:  # Drop leading "1"
-                nums = nums[1:]
-            prefix_str = ".".join(str(n) for n in nums[:2]) + "."
-            
-            # Find the latest NeoForge version for this MC version
-            req = urllib.request.Request("https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml",
-                                        headers={"User-Agent": _UA})
-            with urllib.request.urlopen(req, timeout=30) as r:
-                xml = r.read().decode("utf-8")
-            versions = [v for v in re.findall(r"<version>([^<]+)</version>", xml) if v.startswith(prefix_str)]
-            stable = [v for v in versions if "beta" not in v]
-            neoforge_ver = (stable or versions)[-1] if versions else None
+            neoforge_ver = neoforge_version(ver)
             if not neoforge_ver:
                 raise RuntimeError(f"NeoForge для {ver} не найден")
-            
             jar = d / f"neoforge-{neoforge_ver}-installer.jar"
             _download(f"https://maven.neoforged.net/releases/net/neoforged/neoforge/{neoforge_ver}/"
                       f"neoforge-{neoforge_ver}-installer.jar", jar)
-            core.log(f"устан��вка NeoForge {neoforge_ver} server...", "server")
+            core.log(f"установка NeoForge {neoforge_ver} server...", "server")
             r = subprocess.run([core.ensure_java(ver), "-jar", str(jar), "--installServer"],
                                cwd=str(d), capture_output=True, text=True,
                                encoding="utf-8", errors="replace")
             if r.returncode != 0:
                 raise RuntimeError(f"NeoForge installer: {(r.stdout + r.stderr)[-600:]}")
-            server["launch"] = [f"@libraries/net/neoforged/neoforge/{neoforge_ver}/server-args.txt",
-                                 "nogui"]
+            server["launch"] = neoforge_launch(neoforge_ver)
         else:
             raise RuntimeError(f"Неизвестное ядро: {server['core']}")
 

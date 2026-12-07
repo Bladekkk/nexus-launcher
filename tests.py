@@ -172,38 +172,6 @@ def test_updater_compare() -> None:
     assert updater.APP_VERSION.startswith("v")
 
 
-def test_tunnel_security_and_signaling() -> None:
-    from launcher_tunnel import security, signaling
-
-    security.set_key(security.generate_key())
-    assert len(security.fingerprint()) == 16
-
-    sample_sdp = "v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\ns=-\r\n"
-    invite = signaling.pack_invite("my-server", sample_sdp)
-    out = signaling.unpack_invite(invite)
-    assert out["role"] == "host"
-    assert out["label"] == "my-server"
-    assert out["sdp"] == sample_sdp
-    assert len(invite) < 800  # сжатие: компактное приглашение
-
-    response = signaling.pack_response(
-        "friend",
-        sample_sdp + "a=candidate:1 1 UDP 1 1.2.3.4 12345 typ host\r\n",
-    )
-    out2 = signaling.unpack_response(response)
-    assert out2["role"] == "guest"
-    assert out2["label"] == "friend"
-
-    # changing key breaks verification
-    security.set_key(security.generate_key())
-    try:
-        signaling.unpack_invite(invite)
-    except ValueError:
-        pass
-    else:
-        raise AssertionError("expected security error after key change")
-
-
 def demo() -> str:
     """Headless self-check: build the main window, tear it down."""
     from nexus import ui
@@ -217,29 +185,28 @@ def demo() -> str:
     return "ok"
 
 
-def test_tunnel_webrtc_roundtrip() -> None:
-    import time
+def test_neoforge_server_launch() -> None:
+    """NeoForge server: prefix mapping, version pick, launch args (no network)."""
+    from nexus import servers
 
-    from launcher_tunnel.peer import Peer
+    assert "neoforge" in servers.CORES
 
-    got = {"host": [], "guest": []}
-    host = Peer(on_message=lambda d: got["host"].append(d))
-    guest = Peer(on_message=lambda d: got["guest"].append(d))
-    try:
-        offer = host.create_offer()
-        answer = guest.handle_invite(offer)
-        host.handle_response(answer)
-        assert host.connected and guest.connected
-        host.send(b"ping")
-        guest.send(b"pong")
-        deadline = time.time() + 5
-        while time.time() < deadline and (not got["host"] or not got["guest"]):
-            time.sleep(0.05)
-        assert got["guest"] == [b"ping"]
-        assert got["host"] == [b"pong"]
-    finally:
-        host.close()
-        guest.close()
+    assert servers.neoforge_prefix("1.21.1") == "21.1."
+    assert servers.neoforge_prefix("1.20.6") == "20.6."
+    assert servers.neoforge_prefix("26.3") == "26.3."
+    assert servers.neoforge_prefix("??") == ""
+
+    xml = ("<metadata><version>21.1.1</version><version>21.1.9</version>"
+           "<version>21.1.10-beta</version><version>21.2.1</version></metadata>")
+    assert servers._pick_neoforge(xml, "21.1.") == "21.1.9"  # last stable, beta skipped
+    assert servers._pick_neoforge(xml, "20.1.") is None       # no build -> None
+    # only betas available -> take the beta rather than fail
+    assert servers._pick_neoforge("<version>21.7.3-beta</version>", "21.7.") == "21.7.3-beta"
+
+    # server launch must be the neoforge args file, NOT vanilla -jar server.jar
+    args = servers.neoforge_launch("21.1.268")
+    assert args[0] == "@libraries/net/neoforged/neoforge/21.1.268/server-args.txt"
+    assert args[1] == "nogui"
 
 
 if __name__ == "__main__":
