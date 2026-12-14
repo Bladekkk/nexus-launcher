@@ -1,3 +1,5 @@
+https://files.rg-adguard.net/file/38eb9941-7e76-d6a5-3e3d-aee4cadd6171
+
 # Nexus Launcher
 
 Лёгкий лаунчер Minecraft с менеджером сборок и серверов. Python + customtkinter,
